@@ -21,6 +21,7 @@ Ideally these would be implemented as E2E tests, but that is currently not possi
 | M-12 | New file from empty state              | In the empty state, click the "New File" button          | A new tab opens and the editor receives focus                          |
 | M-13 | Open file from empty state             | In the empty state, click the "Open File" button         | The file dialog opens; selecting a file opens it in a new tab          |
 | M-14 | Open recent file from empty state      | In the empty state, click a file in the recent files list | The selected file opens in a new tab                                  |
+| M-245 | Close empty unsaved tab without confirmation | Create an `Untitled` tab, type text, then delete all of it; close it directly and through each bulk close action | The empty, never-saved tab closes without a dialog. A new tab with content and a modified saved file still require confirmation |
 
 ## 2. File Operations
 

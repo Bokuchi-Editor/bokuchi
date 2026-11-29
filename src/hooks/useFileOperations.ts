@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { Tab } from '../types/tab';
 import { desktopApi } from '../api/desktopApi';
 import { variableApi } from '../api/variableApi';
+import { needsSaveConfirmation } from '../utils/tabClose';
 
 export interface UseFileOperationsParams {
   activeTab: Tab | null;
@@ -155,7 +156,7 @@ export const useFileOperations = ({
     const tab = tabs.find(entry => entry.id === tabId);
     if (!tab) return;
 
-    if (tab.isModified) {
+    if (needsSaveConfirmation(tab)) {
       setSaveBeforeCloseDialog({
         open: true,
         fileName: tab.title,
