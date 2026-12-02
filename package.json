@@ -16,6 +16,8 @@
     "get-port": "node scripts/get-port.js",
     "dev:dynamic": "PORT=$(npm run get-port --silent) vite",
     "check": "npm run lint && npm run type-check",
+    "check:lockfile": "node scripts/check-lockfile-registry.js",
+    "hooks:install": "node scripts/install-git-hooks.js",
     "lint": "eslint . --max-warnings 0",
     "type-check": "tsc --noEmit",
     "test": "cd src-tauri && cargo test",
