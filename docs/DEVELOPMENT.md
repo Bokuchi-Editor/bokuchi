@@ -42,6 +42,35 @@ This repository commits a project-level `.npmrc` with supply-chain protections:
 Please do not remove these settings. If a new dependency genuinely needs
 install scripts, raise it in the PR so it can be allowed deliberately.
 
+## Git Hooks
+
+The repository ships a pre-commit hook in `.githooks/`. Enable it once per
+clone:
+
+```bash
+npm run hooks:install   # sets core.hooksPath to .githooks for this clone
+```
+
+This is an explicit step because `ignore-scripts=true` (see above) also
+prevents npm from running a `prepare` script on install.
+
+The hook rejects a commit when a staged lockfile references anything other
+than the official registries:
+
+- `package-lock.json` — every `resolved` URL must be on
+  `https://registry.npmjs.org/`
+- `src-tauri/Cargo.lock` — every `source` must be the crates.io index
+
+This matters if your npm is configured to use a mirror or proxy registry:
+npm then writes that registry's URLs into the lockfile, which breaks
+`npm ci` for everyone else. When the hook fires, rewrite the host of the
+reported URLs to `https://registry.npmjs.org/` (the integrity hashes stay
+valid), or redo the change with `--registry=https://registry.npmjs.org`.
+
+The same check runs in CI (`registry-check.yml`), so the hook is optional —
+it just tells you before you push. Run it by hand with
+`npm run check:lockfile`.
+
 ## Commands
 
 ```bash
