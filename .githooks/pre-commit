@@ -1,0 +1,11 @@
+#!/bin/sh
+# Blocks commits whose staged lockfiles reference a non-official registry
+# (KNOWLEDGE.md B-12). Enable once per clone with: npm run hooks:install
+# Bypass for a single commit with: git commit --no-verify (CI still checks).
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "warning: node not found in PATH; skipping lockfile registry check (CI will still run it)" >&2
+  exit 0
+fi
+
+exec node scripts/check-lockfile-registry.js --staged
