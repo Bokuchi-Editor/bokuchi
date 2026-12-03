@@ -39,6 +39,7 @@ interface PreviewProps {
    */
   revealHeadingRequest?: { index: number; requestId: number };
   filePath?: string;
+  tabId?: string;
   renderingSettings?: RenderingSettings;
   previewSettings?: PreviewSettings;
   /**
@@ -56,7 +57,7 @@ const BASE_PREVIEW_FONT_SIZE_PX = 16;
 const BASE_PREVIEW_LINE_HEIGHT = 1.6;
 const EXPORT_ERROR_AUTO_HIDE_MS = 6000;
 
-const MarkdownPreview: React.FC<PreviewProps> = ({ content, darkMode, theme, globalVariables = {}, zoomLevel = 1.0, onContentChange, scrollFraction, onScrollChange, revealHeadingRequest, filePath, renderingSettings = DEFAULT_RENDERING_SETTINGS, previewSettings = DEFAULT_PREVIEW_SETTINGS, direction = 'auto', onDirectionChange, viewMode = 'split', onOpenSettings }) => {
+const MarkdownPreview: React.FC<PreviewProps> = ({ content, darkMode, theme, globalVariables = {}, zoomLevel = 1.0, onContentChange, scrollFraction, onScrollChange, revealHeadingRequest, filePath, tabId, renderingSettings = DEFAULT_RENDERING_SETTINGS, previewSettings = DEFAULT_PREVIEW_SETTINGS, direction = 'auto', onDirectionChange, viewMode = 'split', onOpenSettings }) => {
   const muiTheme = useTheme();
   const { palette } = muiTheme;
   const { t } = useTranslation();
@@ -71,19 +72,22 @@ const MarkdownPreview: React.FC<PreviewProps> = ({ content, darkMode, theme, glo
   contentRef.current = content;
   onContentChangeRef.current = onContentChange;
 
-  const { processedContent, htmlContent, katexRestoreRef } = useProcessedMarkdown({
+  const documentKey = tabId ?? filePath;
+  const { processedContent, htmlContent, isHtmlReady, katexRestoreRef } = useProcessedMarkdown({
     content,
     globalVariables,
     filePath,
+    documentKey,
+    enabled: !isMarp,
     renderingSettings,
     darkMode,
     theme,
   });
 
-  const setScrollContainer = usePreviewScrollSync(scrollContainerRef, scrollFraction, onScrollChange);
+  usePreviewDetailsState({ previewRef, htmlContent: isHtmlReady ? htmlContent : undefined, documentKey, isMarp });
+  const setScrollContainer = usePreviewScrollSync(scrollContainerRef, isHtmlReady ? scrollFraction : undefined, onScrollChange);
   usePreviewLinkClicks(previewRef, isMarp);
   usePreviewCheckboxToggle({ previewRef, isMarp, contentRef, onContentChangeRef });
-  usePreviewDetailsState({ previewRef, htmlContent });
   usePreviewCodeCopy(previewRef, isMarp, htmlContent);
 
   const {
@@ -228,7 +232,6 @@ const MarkdownPreview: React.FC<PreviewProps> = ({ content, darkMode, theme, glo
           ref={previewRef}
           className={`markdown-preview ${darkMode ? 'hljs-dark' : 'hljs-light'}`}
           dir={direction}
-          dangerouslySetInnerHTML={{ __html: htmlContent }}
           style={{
             // `transform` makes this div the containing block for any
             // `position: fixed` descendant, so an injected overlay is confined to

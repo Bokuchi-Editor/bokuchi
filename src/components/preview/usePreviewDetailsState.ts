@@ -1,57 +1,69 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
 
 interface UsePreviewDetailsStateParams {
   previewRef: RefObject<HTMLDivElement | null>;
-  htmlContent: string;
+  htmlContent: string | undefined;
+  documentKey?: string;
+  isMarp: boolean;
 }
 
-/**
- * Preserves `<details>` open/closed state across dangerouslySetInnerHTML swaps.
- *
- * Every edit re-renders the whole preview subtree (Preview.tsx), which wipes
- * the native open/closed state of any `<details>` the reader had toggled —
- * that state lives only on the live DOM node, never in the HTML string. Each
- * `<details>` is tagged with a stable document-order index by
- * tagDetailsElements (previewHtmlProcessing.ts); this hook tracks which
- * indexes are open via event delegation on the persistent preview container
- * (same technique as usePreviewCheckboxToggle), then reapplies `.open` to the
- * matching elements right after each swap, before the browser paints.
- */
-export function usePreviewDetailsState({ previewRef, htmlContent }: UsePreviewDetailsStateParams): void {
-  const openIndexesRef = useRef<Set<string>>(new Set());
+interface DetailsOverride {
+  sourceOpen: boolean;
+  open: boolean;
+}
 
-  useEffect(() => {
-    const container = previewRef.current;
-    if (!container) return;
+function getDetailsElements(container: HTMLDivElement) {
+  const keys = new Map<Element, string>();
+  const occurrences = new Map<string, number>();
 
-    // The `toggle` event does not bubble, but a capture-phase listener still
-    // observes it on the way down from this container to the <details> target.
-    const handleToggle = (e: Event) => {
-      const target = e.target;
-      if (!(target instanceof HTMLDetailsElement)) return;
-      const index = target.getAttribute('data-bk-details-index');
-      if (index === null) return;
-      if (target.open) {
-        openIndexesRef.current.add(index);
-      } else {
-        openIndexesRef.current.delete(index);
-      }
-    };
+  return Array.from(container.querySelectorAll<HTMLDetailsElement>('details'), (element) => {
+    const parent = element.parentElement?.closest('details');
+    const summary = element.querySelector(':scope > summary')?.textContent?.trim() ?? '';
+    const parentKey = (parent && keys.get(parent)) ?? '';
+    const label = JSON.stringify(element.id ? ['id', element.id] : ['summary', summary]);
+    const identity = `${parentKey}/${label}`;
+    const occurrence = (occurrences.get(identity) ?? 0) + 1;
+    occurrences.set(identity, occurrence);
+    const key = `${identity}:${occurrence}`;
+    keys.set(element, key);
+    return { element, key, sourceOpen: element.open };
+  });
+}
 
-    container.addEventListener('toggle', handleToggle, true);
-    return () => container.removeEventListener('toggle', handleToggle, true);
-  }, [previewRef]);
+/** Owns the sanitized HTML swap so the layout cleanup can read the live nodes before replacement. */
+export function usePreviewDetailsState({ previewRef, htmlContent, documentKey, isMarp }: UsePreviewDetailsStateParams): void {
+  const overridesByDocument = useRef(new Map<string | undefined, Map<string, DetailsOverride>>());
 
   useLayoutEffect(() => {
     const container = previewRef.current;
-    if (!container || openIndexesRef.current.size === 0) return;
+    if (!container || isMarp) return;
 
-    const detailsEls = container.querySelectorAll<HTMLDetailsElement>('details[data-bk-details-index]');
-    for (const el of Array.from(detailsEls)) {
-      const index = el.getAttribute('data-bk-details-index');
-      if (index !== null && openIndexesRef.current.has(index)) {
-        el.open = true;
+    container.innerHTML = htmlContent ?? '';
+    // Keep saved choices while a different tab's HTML is still being processed.
+    if (htmlContent === undefined) return;
+
+    const details = getDetailsElements(container);
+    const overrides = overridesByDocument.current.get(documentKey);
+    for (const { element, key, sourceOpen } of details) {
+      const override = overrides?.get(key);
+      if (override?.sourceOpen === sourceOpen) {
+        element.open = override.open;
       }
     }
-  }, [previewRef, htmlContent]);
+
+    return () => {
+      // The open property changes synchronously, even if toggle has yet to fire.
+      const nextOverrides = new Map<string, DetailsOverride>();
+      for (const { element, key, sourceOpen } of details) {
+        if (element.open !== sourceOpen) {
+          nextOverrides.set(key, { sourceOpen, open: element.open });
+        }
+      }
+      if (nextOverrides.size > 0) {
+        overridesByDocument.current.set(documentKey, nextOverrides);
+      } else {
+        overridesByDocument.current.delete(documentKey);
+      }
+    };
+  }, [previewRef, htmlContent, documentKey, isMarp]);
 }

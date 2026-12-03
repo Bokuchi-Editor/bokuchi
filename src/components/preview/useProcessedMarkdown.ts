@@ -12,7 +12,7 @@ import {
   reinitializeMermaid,
 } from '../../utils/markdownRenderers';
 import { contentHasPlantUml, processPlantUmlBlocks } from '../../utils/plantumlRenderer';
-import { processEasterEggBlocks, transformCheckboxes, tagDetailsElements, injectCodeCopyButtons, resolveImagePaths } from './previewHtmlProcessing';
+import { processEasterEggBlocks, transformCheckboxes, injectCodeCopyButtons, resolveImagePaths } from './previewHtmlProcessing';
 import { sanitizeUserHtml } from '../../utils/sanitizeHtml';
 import { parseMarkdownToHtml } from '../../utils/parseMarkdown';
 import { contentHasEmojiShortcode, loadEmojiShortcodeMap, type EmojiShortcodeMap } from '../../utils/emojiShortcodes';
@@ -21,6 +21,8 @@ interface UseProcessedMarkdownParams {
   content: string;
   globalVariables: Record<string, string>;
   filePath?: string;
+  documentKey?: string;
+  enabled?: boolean;
   renderingSettings: RenderingSettings;
   darkMode: boolean;
   theme?: string;
@@ -31,6 +33,7 @@ interface UseProcessedMarkdownResult {
   processedContent: string;
   /** Final HTML rendered into the preview. */
   htmlContent: string;
+  isHtmlReady: boolean;
   /** Restores rendered KaTeX HTML into placeholders; must run on marked output (preview & export). */
   katexRestoreRef: MutableRefObject<(html: string) => string>;
 }
@@ -44,12 +47,14 @@ export function useProcessedMarkdown({
   content,
   globalVariables,
   filePath,
+  documentKey,
+  enabled = true,
   renderingSettings,
   darkMode,
   theme,
 }: UseProcessedMarkdownParams): UseProcessedMarkdownResult {
   const [processedContent, setProcessedContent] = useState(content || '');
-  const [htmlContent, setHtmlContent] = useState<string>('');
+  const [renderedHtml, setRenderedHtml] = useState<{ html: string; documentKey?: string }>();
   const blobUrlsRef = useRef<string[]>([]);
   const lastProcessedInputRef = useRef<string>('');
   // Latest KaTeX placeholder->HTML restore fn for the current processedContent.
@@ -68,6 +73,7 @@ export function useProcessedMarkdown({
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     let stale = false;
 
     // Set up custom renderer for syntax highlighting
@@ -80,7 +86,7 @@ export function useProcessedMarkdown({
     const processContent = async () => {
       if (content) {
         // Skip re-processing if input hasn't changed (prevents animation interruption on auto-save)
-        const inputKey = content + JSON.stringify(globalVariables) + (filePath || '') + JSON.stringify(renderingSettings) + darkMode + (theme || '');
+        const inputKey = JSON.stringify([documentKey, content, globalVariables, filePath, renderingSettings, darkMode, theme]);
         if (inputKey === lastProcessedInputRef.current) return;
 
         const result = await variableApi.processMarkdown(content, globalVariables);
@@ -121,11 +127,6 @@ export function useProcessedMarkdown({
         // (DOM pass on marked's raw output — before the sanitizer so no rendered
         // KaTeX / Mermaid content goes through the parser again).
         processedHtml = transformCheckboxes(processedHtml);
-
-        // Tag <details> elements with a document-order index so the preview
-        // can restore open/closed state across the dangerouslySetInnerHTML
-        // swap this run ends with (see usePreviewDetailsState).
-        processedHtml = tagDetailsElements(processedHtml);
 
         // Sanitize the user-authored HTML BEFORE splicing in trusted content.
         // KaTeX is still an inert placeholder token, Mermaid is still a code
@@ -178,17 +179,20 @@ export function useProcessedMarkdown({
 
         lastProcessedInputRef.current = inputKey;
         setProcessedContent(processedMarkdown);
-        setHtmlContent(processedHtml);
+        setRenderedHtml({ html: processedHtml, documentKey });
       } else {
         setProcessedContent('');
-        setHtmlContent('');
+        setRenderedHtml(undefined);
         lastProcessedInputRef.current = '';
       }
     };
 
     processContent();
     return () => { stale = true; };
-  }, [content, globalVariables, filePath, renderingSettings, darkMode, theme]);
+  }, [content, globalVariables, filePath, documentKey, enabled, renderingSettings, darkMode, theme]);
 
-  return { processedContent, htmlContent, katexRestoreRef };
+  const currentHtml = content && renderedHtml?.documentKey === documentKey ? renderedHtml?.html : undefined;
+  const isHtmlReady = !content || currentHtml !== undefined;
+  const htmlContent = currentHtml ?? '';
+  return { processedContent, htmlContent, isHtmlReady, katexRestoreRef };
 }
