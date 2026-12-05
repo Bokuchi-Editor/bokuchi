@@ -1,26 +1,10 @@
+import { getPlatform } from './platform';
+
 /**
- * Flattens plain CSS `linear-gradient()`/`radial-gradient()` backgrounds to a
- * rasterized PNG before PDF export.
- *
- * Why: the native print-to-PDF path (NSPrintOperation/WKWebView on macOS,
- * ICoreWebView2 on Windows, webkit2gtk on Linux — see src-tauri/src/pdf_export.rs)
- * renders through each platform's own print backend rather than the on-screen
- * compositor. On macOS this is CGPDFContext, which has a long-standing,
- * unfixed bug dropping a CSS gradient's alpha/transition and painting an
- * opaque solid shape instead (WebKit bugs 19942 and 261255 — a WebKit
- * engineer attributes it to "a limitation of CGPDFContext"). `print-color-adjust`
- * does not help; it is already set and is unrelated to this bug.
- *
- * The fix: before handing the export HTML to the native print pipeline,
- * render each element's gradient background onto a 2D canvas ourselves (using
- * the browser's correct on-screen Canvas rendering, not the broken print
- * path) and swap it in as a plain raster `background-image`. A rasterized PNG
- * is just an embedded image to the print backend, which has no trouble with
- * those. Only single-layer `linear-gradient`/`radial-gradient` backgrounds are
- * handled; anything else (multiple background layers, `repeating-*`,
- * `conic-gradient`, `calc()`, unsupported units) is left untouched — a
- * same-shaped solid box is already today's behavior, so failing soft here
- * never makes an unsupported case worse.
+ * Rasterizes supported translucent CSS gradients for the macOS PDF export.
+ * WebKit bugs 19942 and 261255 document a CGPDFContext limitation with
+ * gradient transparency. Keep the PNG transparent so the print engine can
+ * composite it over the original background.
  */
 
 // ---------------------------------------------------------------------------
@@ -113,10 +97,12 @@ function fixupStopPositions(raw: { color: string; pos: number | null }[]): Gradi
   const pos: (number | null)[] = raw.map((r) => r.pos);
   if (pos[0] === null) pos[0] = 0;
   if (pos[n - 1] === null) pos[n - 1] = 1;
+  let previous = pos[0] as number;
   for (let i = 1; i < n; i++) {
-    if (pos[i] !== null && pos[i - 1] !== null && (pos[i] as number) < (pos[i - 1] as number)) {
-      pos[i] = pos[i - 1];
-    }
+    const current = pos[i];
+    if (current === null) continue;
+    previous = Math.max(previous, current);
+    pos[i] = previous;
   }
   let i = 0;
   while (i < n) {
@@ -141,7 +127,7 @@ function fixupStopPositions(raw: { color: string; pos: number | null }[]): Gradi
 
 /** Parses the comma-separated stop list (e.g. `"red", "blue 30%", "green 10% 20%"`). */
 function parseStopList(entries: string[], totalLengthPx: number): GradientStop[] | null {
-  if (entries.length === 0) return null;
+  if (entries.length < 2) return null;
   const raw: { color: string; pos: number | null }[] = [];
   for (const entry of entries) {
     const tokens = splitTopLevelWhitespace(entry);
@@ -154,7 +140,7 @@ function parseStopList(entries: string[], totalLengthPx: number): GradientStop[]
       // A double-position stop ("red 10% 20%") is two stops of the same color.
       for (const pt of posTokens) {
         const frac = resolveStopFraction(pt, totalLengthPx);
-        if (frac === null) return null;
+        if (frac === null || !Number.isFinite(frac) || frac < 0 || frac > 1) return null;
         raw.push({ color, pos: frac });
       }
     } else {
@@ -202,27 +188,15 @@ function resolvePosition(tokens: string[], boxWidth: number, boxHeight: number):
   return null;
 }
 
-/**
- * Direction vector for `to <side-or-corner>`, derived geometrically (the
- * gradient line runs from the opposite corner to the named corner) rather
- * than via an angle conversion — this formula also happens to reduce to the
- * plain side cases ("to right" → opposite corner's X midpoint cancels out).
- */
+/** A corner direction is perpendicular to the diagonal joining the other two corners. */
 function resolveToDirection(tokens: string[], w: number, h: number): { ux: number; uy: number } | null {
-  if (tokens.length === 0) return null;
-  const right = tokens.includes('right');
-  const left = tokens.includes('left');
-  const bottom = tokens.includes('bottom');
-  const top = tokens.includes('top');
-  if (!right && !left && !bottom && !top) return null;
-
-  const tx = right ? w : left ? 0 : w / 2;
-  const ty = bottom ? h : top ? 0 : h / 2;
-  const dx = tx - (w - tx);
-  const dy = ty - (h - ty);
-  const len = Math.hypot(dx, dy);
-  if (len === 0) return null;
-  return { ux: dx / len, uy: dy / len };
+  if (tokens.length < 1 || tokens.length > 2) return null;
+  const x = tokens.includes('right') ? 1 : tokens.includes('left') ? -1 : 0;
+  const y = tokens.includes('bottom') ? 1 : tokens.includes('top') ? -1 : 0;
+  if (tokens.length !== Number(x !== 0) + Number(y !== 0)) return null;
+  if (!x || !y) return { ux: x, uy: y };
+  const length = Math.hypot(w, h);
+  return { ux: (x * h) / length, uy: (y * w) / length };
 }
 
 function parseLinearGradient(argsStr: string, w: number, h: number): ParsedGradient | null {
@@ -396,10 +370,8 @@ function parseRadialGradient(argsStr: string, w: number, h: number): ParsedGradi
 
   if (!(rx > 0) || !(ry > 0)) return null;
 
-  // Stop positions are fractions of "the radius"; for an ellipse this is only
-  // exact for percentage stops (the common case) — px-specified stops (rare)
-  // use the average of rx/ry as an approximate reference radius.
-  const stops = parseStopList(rest, (rx + ry) / 2);
+  // CSS measures radial stops along the horizontal gradient ray.
+  const stops = parseStopList(rest, rx);
   if (!stops) return null;
 
   return { kind: 'radial', cx, cy, rx, ry, stops };
@@ -414,7 +386,7 @@ function parseRadialGradient(argsStr: string, w: number, h: number): ParsedGradi
  * leave the original CSS untouched in that case.
  */
 export function parseCssGradient(value: string, boxWidth: number, boxHeight: number): ParsedGradient | null {
-  if (boxWidth <= 0 || boxHeight <= 0) return null;
+  if (!Number.isFinite(boxWidth) || !Number.isFinite(boxHeight) || boxWidth <= 0 || boxHeight <= 0) return null;
   const trimmed = value.trim();
   const m = /^(linear|radial)-gradient\((.*)\)$/is.exec(trimmed);
   if (!m) return null;
@@ -428,7 +400,7 @@ export function parseCssGradient(value: string, boxWidth: number, boxHeight: num
 function paintGradientToCanvas(ctx: CanvasRenderingContext2D, gradient: ParsedGradient, w: number, h: number): void {
   if (gradient.kind === 'linear') {
     const g = ctx.createLinearGradient(gradient.x0, gradient.y0, gradient.x1, gradient.y1);
-    for (const s of gradient.stops) g.addColorStop(Math.min(1, Math.max(0, s.position)), s.color);
+    for (const s of gradient.stops) g.addColorStop(s.position, s.color);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, w, h);
     return;
@@ -441,7 +413,7 @@ function paintGradientToCanvas(ctx: CanvasRenderingContext2D, gradient: ParsedGr
   ctx.translate(gradient.cx, gradient.cy);
   ctx.scale(gradient.rx, gradient.ry);
   const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-  for (const s of gradient.stops) g.addColorStop(Math.min(1, Math.max(0, s.position)), s.color);
+  for (const s of gradient.stops) g.addColorStop(s.position, s.color);
   ctx.fillStyle = g;
   const left = -gradient.cx / gradient.rx;
   const top = -gradient.cy / gradient.ry;
@@ -451,80 +423,64 @@ function paintGradientToCanvas(ctx: CanvasRenderingContext2D, gradient: ParsedGr
   ctx.restore();
 }
 
-/**
- * True for a `transparent`/alpha-0 computed color. `getComputedStyle` always
- * resolves to `rgb(...)`/`rgba(...)` (never the literal `transparent`
- * keyword), but the literal is also checked defensively.
- */
-export function isTransparentColor(color: string): boolean {
-  if (!color || color === 'transparent') return true;
-  const m = /rgba?\(\s*[\d.]+[,\s]+[\d.]+[,\s]+[\d.]+(?:\s*[,/]\s*([\d.]+))?\s*\)/i.exec(color);
-  if (!m) return false;
-  return m[1] !== undefined && parseFloat(m[1]) === 0;
+/** The computed legacy CSS colors have numeric RGB channels and optional alpha. */
+function getStopAlpha(color: string): number | null {
+  if (color === 'transparent') return 0;
+  const match = /^rgba?\(\s*\d+(?:\.\d+)?[\s,]+\d+(?:\.\d+)?[\s,]+\d+(?:\.\d+)?(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(color);
+  if (!match) return null;
+  const alpha = match[1];
+  return alpha === undefined ? 1 : parseFloat(alpha) / (alpha.endsWith('%') ? 100 : 1);
 }
 
-/**
- * Walks from `el` up through its ancestors for the nearest non-transparent
- * `background-color`, defaulting to white. Used to pre-fill the rasterized
- * canvas before painting a gradient that has a transparent stop (e.g. a
- * `background:` shorthand — which also resets `background-color` to
- * `transparent` — fading to `rgba(..., 0)`): baking the true backdrop into
- * the canvas ourselves means the exported PNG is fully opaque, so correctly
- * showing it never depends on the native print backend alpha-compositing a
- * translucent image — a CGPDFContext limitation that plausibly isn't
- * confined to the pure-CSS-gradient case this module's own file-level
- * comment documents.
- */
-function resolveEffectiveBackdropColor(win: Window, el: HTMLElement): string {
-  let node: HTMLElement | null = el;
-  while (node) {
-    const bg = win.getComputedStyle(node).backgroundColor;
-    if (!isTransparentColor(bg)) return bg;
-    node = node.parentElement;
-  }
-  return '#fff';
+/** Use the untransformed CSS background positioning box, including its origin. */
+function getBackgroundBox(style: CSSStyleDeclaration): { width: number; height: number } | null {
+  if (!style.width.endsWith('px') || !style.height.endsWith('px')) return null;
+  const size = (dimension: string, padding: number, border: number) => {
+    const content = parseFloat(dimension) - (style.boxSizing === 'border-box' ? padding + border : 0);
+    if (style.backgroundOrigin === 'content-box') return content;
+    return content + padding + (style.backgroundOrigin === 'border-box' ? border : 0);
+  };
+  return {
+    width: size(style.width, parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+      parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth)),
+    height: size(style.height, parseFloat(style.paddingTop) + parseFloat(style.paddingBottom),
+      parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)),
+  };
 }
 
-/** Rasterizes one element's gradient background in place, if it has exactly one and it parses. */
-function rasterizeElementGradient(win: Window, el: HTMLElement, scale: number): void {
-  const bgImage = win.getComputedStyle(el).backgroundImage;
-  if (!bgImage || bgImage === 'none') return;
+function rasterizeElementGradient(win: Window, el: HTMLElement, scale: number): boolean {
+  const style = win.getComputedStyle(el);
+  if (!/^(linear|radial)-gradient\(/i.test(style.backgroundImage)) return false;
+  // Preserve layered/tiled backgrounds and backgrounds positioned relative to a viewport.
+  if (!/^auto(?: auto)?$/.test(style.backgroundSize) || style.backgroundAttachment !== 'scroll') return false;
+  if (splitTopLevel(style.backgroundImage, ',').length !== 1 || el.getClientRects().length !== 1) return false;
 
-  // Multiple background layers (e.g. a gradient + an image) are left alone —
-  // flattening only one layer would lose the others.
-  const layers = splitTopLevel(bgImage, ',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (layers.length !== 1 || !/^(linear|radial)-gradient\(/i.test(layers[0])) return;
+  const box = getBackgroundBox(style);
+  if (!box) return false;
+  const { width, height } = box;
+  const parsed = parseCssGradient(style.backgroundImage, width, height);
+  if (!parsed) return false;
 
-  const rect = el.getBoundingClientRect();
-  const w = Math.round(rect.width);
-  const h = Math.round(rect.height);
-  if (w <= 0 || h <= 0) return;
-
-  const parsed = parseCssGradient(layers[0], w, h);
-  if (!parsed) return;
+  // Restrict the workaround to transparent legacy colors. Other color spaces
+  // can interpolate differently from the canvas defaults.
+  const alphas = parsed.stops.map((stop) => getStopAlpha(stop.color));
+  if (alphas.some((alpha) => alpha === null) || !alphas.some((alpha) => alpha !== null && alpha < 1)) return false;
 
   const canvas = document.createElement('canvas');
-  canvas.width = w * scale;
-  canvas.height = h * scale;
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = Math.ceil(height * scale);
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.scale(scale, scale);
-  // Fill the true backdrop first so a gradient with any transparent stop
-  // rasterizes to a fully opaque PNG (see resolveEffectiveBackdropColor).
-  ctx.fillStyle = resolveEffectiveBackdropColor(win, el);
-  ctx.fillRect(0, 0, w, h);
-  paintGradientToCanvas(ctx, parsed, w, h);
+  if (!ctx) return false;
+  ctx.scale(canvas.width / width, canvas.height / height);
+  paintGradientToCanvas(ctx, parsed, width, height);
 
   const dataUrl = canvas.toDataURL('image/png');
-  // `!important` so this always wins, even over an `!important` theme rule.
-  // background-clip / mask-image (if any) are left as-is: they clip whatever
-  // background-image is present, raster or not.
+  if (!dataUrl.startsWith('data:image/png;')) return false;
   el.style.setProperty('background-image', `url(${dataUrl})`, 'important');
-  el.style.setProperty('background-size', `${w}px ${h}px`, 'important');
-  el.style.setProperty('background-repeat', 'no-repeat', 'important');
-  el.style.setProperty('background-position', '0 0', 'important');
+  // A gradient without an explicit size fills its positioning box. Keep that
+  // behavior if the print layout changes the element's dimensions.
+  el.style.setProperty('background-size', '100% 100%', 'important');
+  return true;
 }
 
 /**
@@ -535,7 +491,7 @@ function rasterizeElementGradient(win: Window, el: HTMLElement, scale: number): 
  * because of this step.
  */
 export async function rasterizeCssGradients(html: string, viewport: { widthPx: number; heightPx: number }, scale = 2): Promise<string> {
-  if (typeof document === 'undefined') return html;
+  if (getPlatform() !== 'mac' || typeof document === 'undefined') return html;
   // Cheap bail-out: the overwhelming majority of exports have no gradient at
   // all, and this is a plain text search, not a parse — skip the iframe
   // round-trip entirely rather than taxing every PDF export for a feature
@@ -546,7 +502,9 @@ export async function rasterizeCssGradients(html: string, viewport: { widthPx: n
   try {
     iframe = document.createElement('iframe');
     iframe.style.cssText = `position:fixed; left:-99999px; top:0; width:${viewport.widthPx}px; height:${viewport.heightPx}px; border:0; visibility:hidden; pointer-events:none;`;
-    document.body.appendChild(iframe);
+    // Same-origin access is required to read computed styles. Omitting
+    // allow-scripts keeps executable export content out of the app window.
+    iframe.setAttribute('sandbox', 'allow-same-origin');
 
     const loaded = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('iframe load timed out')), 5000);
@@ -560,21 +518,23 @@ export async function rasterizeCssGradients(html: string, viewport: { widthPx: n
       );
     });
     iframe.srcdoc = html;
+    document.body.appendChild(iframe);
     await loaded;
 
     const win = iframe.contentWindow;
     const doc = iframe.contentDocument;
     if (!win || !doc || !doc.body) return html;
 
-    for (const el of Array.from(doc.body.querySelectorAll<HTMLElement>('*'))) {
+    let changed = false;
+    for (const el of Array.from(doc.querySelectorAll<HTMLElement>('html, body, body *'))) {
       try {
-        rasterizeElementGradient(win, el, scale);
+        if (rasterizeElementGradient(win, el, scale)) changed = true;
       } catch (err) {
         console.warn('[gradientRasterizer] skipped an element:', err);
       }
     }
 
-    return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
+    return changed ? `<!DOCTYPE html>\n${doc.documentElement.outerHTML}` : html;
   } catch (err) {
     console.warn('[gradientRasterizer] falling back to the original HTML:', err);
     return html;

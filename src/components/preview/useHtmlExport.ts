@@ -4,7 +4,7 @@ import { desktopApi } from '../../api/desktopApi';
 import type { PreviewDirection, RenderingSettings, TableLayoutMode } from '../../types/settings';
 import { createCodeRenderer, contentHasMermaid, processMermaidBlocks } from '../../utils/markdownRenderers';
 import { contentHasPlantUml, processPlantUmlBlocks } from '../../utils/plantumlRenderer';
-import { buildExportHTML } from '../../utils/exportStyles';
+import { buildExportHTML, PDF_PAGE_MARGIN_MM } from '../../utils/exportStyles';
 import { rasterizeCssGradients } from '../../utils/gradientRasterizer';
 import { sanitizeUserHtml } from '../../utils/sanitizeHtml';
 import { parseMarkdownToHtml } from '../../utils/parseMarkdown';
@@ -18,6 +18,7 @@ const A4_PAGE = { widthInch: 8.27, heightInch: 11.69, marginInch: 0 };
 
 /** CSS pixels per inch, matching the native print window's sizing convention (pdf_export.rs). */
 const CSS_DPI = 96;
+const PDF_CONTENT_WIDTH_PX = (A4_PAGE.widthInch - (2 * PDF_PAGE_MARGIN_MM) / 25.4) * CSS_DPI;
 
 interface UseHtmlExportParams {
   /** Processed markdown (with KaTeX placeholders) — same input the preview rendered. */
@@ -141,13 +142,8 @@ export function useHtmlExport({
         fontFamily,
         direction,
       });
-      // Flatten CSS gradient backgrounds to PNG before handing off to the
-      // native print pipeline: macOS's CGPDFContext (driving NSPrintOperation
-      // on WKWebView) drops a gradient's alpha/transition and paints an
-      // opaque solid shape instead (long-standing WebKit bugs 19942, 261255).
-      // A rasterized image prints fine since it's just an embedded bitmap.
       const printReadyHTML = await rasterizeCssGradients(fullHTML, {
-        widthPx: Math.round(A4_PAGE.widthInch * CSS_DPI),
+        widthPx: PDF_CONTENT_WIDTH_PX,
         heightPx: 1400,
       });
       // Render + print to PDF natively (Rust side); the page is saved to the

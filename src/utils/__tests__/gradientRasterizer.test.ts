@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { parseCssGradient, isTransparentColor } from '../gradientRasterizer';
+import { describe, it, expect, vi } from 'vitest';
+import { getPlatform } from '../platform';
+import { parseCssGradient, rasterizeCssGradients } from '../gradientRasterizer';
+
+vi.mock('../platform', () => ({ getPlatform: vi.fn(() => 'linux') }));
 
 describe('parseCssGradient', () => {
   it('parses "to right" as a horizontal line across the box', () => {
@@ -46,15 +49,25 @@ describe('parseCssGradient', () => {
     });
   });
 
-  it('resolves "to bottom right" via the opposite-corner formula', () => {
-    const result = parseCssGradient('linear-gradient(to bottom right, red, blue)', 100, 100);
-    expect(result?.kind).toBe('linear');
-    if (result?.kind !== 'linear') return;
-    // Square box: the diagonal line runs corner-to-corner.
-    expect(result.x0).toBeCloseTo(0);
-    expect(result.y0).toBeCloseTo(0);
-    expect(result.x1).toBeCloseTo(100);
-    expect(result.y1).toBeCloseTo(100);
+  it('points to the named corner perpendicular to the other diagonal on a rectangle', () => {
+    const result = parseCssGradient('linear-gradient(to bottom right, red, blue)', 200, 100);
+    expect(result).toMatchObject({
+      kind: 'linear',
+      x0: expect.closeTo(60),
+      y0: expect.closeTo(-30),
+      x1: expect.closeTo(140),
+      y1: expect.closeTo(130),
+    });
+  });
+
+  it('rejects out-of-range linear and radial stops instead of clipping them', () => {
+    expect(parseCssGradient('linear-gradient(red -5%, blue)', 100, 100)).toBeNull();
+    expect(parseCssGradient('radial-gradient(circle 20px, red, blue 21px)', 100, 100)).toBeNull();
+  });
+
+  it('fixes up a decreasing stop position across an unpositioned stop', () => {
+    const result = parseCssGradient('linear-gradient(red 60%, green, blue 40%, white)', 100, 100);
+    expect(result?.stops.map((s) => s.position)).toEqual([0.6, 0.6, 0.6, 1]);
   });
 
   it('distributes stops without an explicit position evenly', () => {
@@ -118,22 +131,99 @@ describe('parseCssGradient', () => {
   });
 });
 
-describe('isTransparentColor', () => {
-  it('treats the literal "transparent" keyword as transparent', () => {
-    expect(isTransparentColor('transparent')).toBe(true);
+describe('rasterizeCssGradients', () => {
+  it.each(['linux', 'windows'] as const)('returns the original document on %s', async (platform) => {
+    vi.mocked(getPlatform).mockReturnValueOnce(platform);
+    const html = '<div style="background:linear-gradient(red, transparent)"></div>';
+    const createElement = vi.spyOn(document, 'createElement');
+    try {
+      await expect(rasterizeCssGradients(html, { widthPx: 800, heightPx: 600 })).resolves.toBe(html);
+      expect(createElement).not.toHaveBeenCalled();
+    } finally {
+      createElement.mockRestore();
+    }
+  });
+});
+
+it('rasterizes only supported translucent backgrounds in a script-disabled measurement iframe', async () => {
+  vi.mocked(getPlatform).mockReturnValueOnce('mac');
+
+  const gradient = 'linear-gradient(rgb(0, 80, 255), rgba(0, 80, 255, 0))';
+  const markup = `<div id="fade" style="background-image:${gradient}"></div>
+    <div id="tile" style="background-image:${gradient}"></div>
+    <div id="opaque" style="background-image:linear-gradient(rgb(0, 80, 255), rgb(255, 255, 255))"></div>`;
+  const image = 'data:image/png;base64,example';
+  const fillRect = vi.fn();
+  const createLinearGradient = vi.fn(() => ({ addColorStop: vi.fn() }));
+  let measuredWidth = 0;
+  let measuredHeight = 0;
+  let sandbox: string | null = null;
+  let bounds: number[] = [];
+  const appendChild = document.body.appendChild.bind(document.body);
+  const appendSpy = vi.spyOn(document.body, 'appendChild').mockImplementation((child) => {
+    sandbox = (child as HTMLIFrameElement).getAttribute('sandbox');
+    const attached = appendChild(child);
+    const frame = child as HTMLIFrameElement;
+    const frameDoc = frame.contentDocument!;
+    frameDoc.body.innerHTML = markup;
+    const frameWin = frame.contentWindow!;
+    const getComputedStyle = frameWin.getComputedStyle.bind(frameWin);
+    vi.spyOn(frameWin, 'getComputedStyle').mockImplementation((element) => {
+      if (!element.id) return getComputedStyle(element);
+      return {
+        backgroundImage: (element as HTMLElement).style.backgroundImage,
+        backgroundSize: element.id === 'tile' ? '14px 14px' : 'auto',
+        backgroundAttachment: 'scroll',
+        backgroundOrigin: 'padding-box',
+        boxSizing: 'border-box',
+        width: '180px',
+        height: '50px',
+        paddingLeft: '0px',
+        paddingRight: '0px',
+        paddingTop: '0px',
+        paddingBottom: '0px',
+        borderLeftWidth: '4px',
+        borderRightWidth: '4px',
+        borderTopWidth: '4px',
+        borderBottomWidth: '4px',
+      } as CSSStyleDeclaration;
+    });
+    for (const element of frameDoc.body.children) {
+      vi.spyOn(element, 'getClientRects').mockReturnValue({ length: 1 } as DOMRectList);
+    }
+    frame.dispatchEvent(new Event('load'));
+    return attached;
+  });
+  const contextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    scale: vi.fn(),
+    createLinearGradient: (...args: number[]) => {
+      bounds = args;
+      return createLinearGradient();
+    },
+    fillRect,
+  } as unknown as CanvasRenderingContext2D);
+  const dataSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement) {
+    measuredWidth = this.width;
+    measuredHeight = this.height;
+    return image;
   });
 
-  it('treats an alpha-0 rgba() as transparent (the getComputedStyle shape for a `background:` shorthand reset)', () => {
-    expect(isTransparentColor('rgba(0, 0, 0, 0)')).toBe(true);
-  });
-
-  it('treats an opaque rgb()/rgba() as not transparent', () => {
-    expect(isTransparentColor('rgb(255, 255, 255)')).toBe(false);
-    expect(isTransparentColor('rgba(0, 200, 255, 0.9)')).toBe(false);
-  });
-
-  it('treats modern space-separated rgb(r g b / a) syntax the same way', () => {
-    expect(isTransparentColor('rgba(0 0 0 / 0)')).toBe(true);
-    expect(isTransparentColor('rgb(0 0 0 / 1)')).toBe(false);
-  });
+  try {
+    const html = await rasterizeCssGradients(markup, { widthPx: 640, heightPx: 400 });
+    const result = new DOMParser().parseFromString(html, 'text/html');
+    const fade = result.querySelector<HTMLElement>('#fade')!;
+    expect(sandbox).toBe('allow-same-origin');
+    expect(fade.style.backgroundImage).toContain(image);
+    expect(fade.style.backgroundSize).toBe('100% 100%');
+    expect([measuredWidth, measuredHeight]).toEqual([344, 84]);
+    expect(bounds).toEqual([86, 0, 86, 42]);
+    expect(fillRect).toHaveBeenCalledExactlyOnceWith(0, 0, 172, 42);
+    expect(result.querySelector<HTMLElement>('#tile')?.style.backgroundImage).toBe(gradient);
+    expect(result.querySelector<HTMLElement>('#opaque')?.style.backgroundImage).toContain('linear-gradient');
+    expect(document.querySelector('iframe')).toBeNull();
+  } finally {
+    dataSpy.mockRestore();
+    contextSpy.mockRestore();
+    appendSpy.mockRestore();
+  }
 });
