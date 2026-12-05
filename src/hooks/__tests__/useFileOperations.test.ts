@@ -126,6 +126,56 @@ describe('useFileOperations', () => {
     expect(removeTab).toHaveBeenCalledWith('tab1');
   });
 
+  // #649. A new tab that was typed in and then cleared is still isModified,
+  // but closing it has nothing to save.
+  it('T-FO-06b: closes an empty unsaved tab without asking', () => {
+    const params = defaultParams();
+    params.tabs = [
+      ...tabs,
+      { id: 'scratch', title: 'Untitled', content: '', isModified: true, isNew: true },
+    ];
+    const { result } = renderHook(() => useFileOperations(params));
+
+    act(() => {
+      result.current.handleTabClose('scratch');
+    });
+
+    expect(removeTab).toHaveBeenCalledWith('scratch');
+    expect(result.current.saveBeforeCloseDialog.open).toBe(false);
+  });
+
+  it('T-FO-06c: still asks when an unsaved tab has text', () => {
+    const params = defaultParams();
+    params.tabs = [
+      ...tabs,
+      { id: 'scratch', title: 'Untitled', content: 'keep me', isModified: true, isNew: true },
+    ];
+    const { result } = renderHook(() => useFileOperations(params));
+
+    act(() => {
+      result.current.handleTabClose('scratch');
+    });
+
+    expect(result.current.saveBeforeCloseDialog.open).toBe(true);
+    expect(removeTab).not.toHaveBeenCalled();
+  });
+
+  it('T-FO-06d: still asks when a saved file was emptied', () => {
+    const params = defaultParams();
+    params.tabs = [
+      ...tabs,
+      { id: 'emptied', title: 'notes.md', content: '', filePath: '/docs/notes.md', isModified: true, isNew: false },
+    ];
+    const { result } = renderHook(() => useFileOperations(params));
+
+    act(() => {
+      result.current.handleTabClose('emptied');
+    });
+
+    expect(result.current.saveBeforeCloseDialog.open).toBe(true);
+    expect(removeTab).not.toHaveBeenCalled();
+  });
+
   // T-FO-06: handleTabClose with modified tab shows dialog
   it('T-FO-06: shows save dialog for modified tab', () => {
     const { result } = renderHook(() => useFileOperations(defaultParams()));
