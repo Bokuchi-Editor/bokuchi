@@ -374,6 +374,23 @@ describe('useAppState', () => {
     expect(h.startCloseQueue).toHaveBeenCalledWith(['t2']);
   });
 
+  // #649. Close All must not queue a dialog for an Untitled tab whose text
+  // was deleted. A sibling unsaved tab that still has text stays in the queue.
+  it('T-AS-08b: handleCloseAllTabs drops an empty unsaved tab without asking', () => {
+    h.tabs = [
+      makeTab({ id: 'scratch', title: 'Untitled', content: '', isModified: true, isNew: true }),
+      makeTab({ id: 'kept', title: 'Untitled', content: 'hi', isModified: true, isNew: true }),
+    ];
+    const { result } = renderHook(() => useAppState());
+
+    act(() => {
+      result.current.handleCloseAllTabs();
+    });
+
+    expect(h.removeTabs).toHaveBeenCalledWith(['scratch']);
+    expect(h.startCloseQueue).toHaveBeenCalledWith(['kept']);
+  });
+
   // T-AS-08: data-loss guard — when every candidate is dirty, removeTabs must
   // never fire; all ids must go through the save-confirmation queue.
   it('T-AS-08: handleCloseAllTabs never removes dirty tabs without confirmation', () => {
