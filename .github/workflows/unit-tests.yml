@@ -34,6 +34,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Vitest does not type-check, and dependabot-test.yml (the only other
+      # workflow running this) is skipped unless the actor is dependabot[bot].
+      - name: Lint and type-check
+        run: npm run check
+
       - name: Run Vitest
         run: npm run test:unit
 
