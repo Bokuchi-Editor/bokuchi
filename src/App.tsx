@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ThemeProvider } from '@mui/material/styles';
 import { CssBaseline, Box, Typography } from '@mui/material';
 
@@ -183,6 +183,13 @@ function AppDesktop() {
 
   // Register menu / file-association / drag-drop listeners once and learn when
   // they are ready. Handlers are read via a live ref inside the hook.
+  // i18next 27 TFunction is no longer assignable to the plain `(key, options?) => string`
+  // prop type the child components declare, so hand them a thin adapter.
+  const translate = useCallback(
+    (key: string, options?: Record<string, string | number>): string => (options ? t(key, options) : t(key)),
+    [t],
+  );
+
   const listenersReady = useDesktopEventListeners({
     handleNewTab, handleSaveFile, handleSaveFileAs, handleSaveWithVariables,
     handleHelpOpen, openFile, requestEditorFocus, setIsDragOver, setSnackbar, t,
@@ -275,7 +282,7 @@ function AppDesktop() {
             onRecentFileSelect={handleRecentFileSelect}
             onOutlineToggle={handleOutlineToggle}
             onFolderTreeToggle={() => setFolderTreePanelOpen(prev => !prev)}
-            t={t}
+            t={translate}
           />
         )}
 
@@ -366,7 +373,7 @@ function AppDesktop() {
           }}
           onOpenSettings={handleSettingsOpen}
           focusRequestId={focusRequestId}
-          t={t}
+          t={translate}
         />
 
         {rinActive && (
@@ -418,14 +425,14 @@ function AppDesktop() {
           as400Unlocked={as400Unlocked}
           customThemes={customThemes}
           onCustomThemesChange={handleCustomThemesChange}
-          t={t}
+          t={translate}
         />
 
         <RecentFilesDialog
           open={recentFilesOpen}
           onClose={handleRecentFilesClose}
           onFileSelect={handleRecentFileSelect}
-          t={t}
+          t={translate}
         />
 
         <RenameDialog
