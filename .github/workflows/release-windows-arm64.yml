@@ -92,11 +92,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name }}
           VERSION: ${{ steps.version.outputs.version }}
+        # Only a missing latest.json is skipped; any other failure (network,
+        # permissions, download) fails the job so the missing updater entry is
+        # not silently ignored. The asset list is fetched first so that the
+        # download step itself never has to be tolerated.
         run: |
-          if ! gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP"; then
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' | tr -d '\r')
+          if ! grep -qx latest.json <<<"$assets"; then
             echo "::warning::latest.json is not attached to $TAG; windows-aarch64 was not added to the updater manifest."
             exit 0
           fi
+          gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP"
           node scripts/add-latest-json-platform.js \
             "$RUNNER_TEMP/latest.json" \
             windows-aarch64 \
