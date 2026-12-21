@@ -17,7 +17,8 @@ Get the latest version from the [Releases page](https://github.com/Bokuchi-Edito
 
 | OS                | File                          |
 | ----------------- | ----------------------------- |
-| Windows           | `Bokuchi_x.y.z_x64-setup.exe` |
+| Windows (x64)     | `Bokuchi_x.y.z_x64-setup.exe` |
+| Windows (ARM64)   | `Bokuchi_x.y.z_arm64-setup.exe` |
 | macOS (Universal) | `Bokuchi_x.y.z_universal-apple.dmg` |
 | Linux             | `.AppImage` / `.deb` / `.rpm` |
 

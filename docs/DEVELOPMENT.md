@@ -111,6 +111,9 @@ npm run tauri:build
 # Windows
 npm run tauri:build -- --target x86_64-pc-windows-gnu
 
+# Windows (ARM64, on a Windows machine; CI builds this on release)
+npm run tauri:build -- --target aarch64-pc-windows-msvc --bundles nsis
+
 # Linux
 npm run tauri:build -- --target x86_64-unknown-linux-gnu
 ```
@@ -119,6 +122,7 @@ Build output locations:
 
 - **macOS**: `src-tauri/target/universal-apple-darwin/release/bundle/dmg/`
 - **Windows**: `src-tauri/target/x86_64-pc-windows-gnu/release/bundle/nsis/`
+- **Windows (ARM64)**: `src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/`
 - **Linux**: `src-tauri/target/release/bundle/appimage/`
 
 ## Further Documentation
