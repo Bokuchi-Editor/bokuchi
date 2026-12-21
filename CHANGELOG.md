@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/Bokuchi-Editor/bokuchi/compare/v1.2.1...HEAD)
 
+### Fixed
+
+- PDF and HTML export: wide PlantUML diagrams (e.g. a broad mindmap) kept their natural pixel width and ran past the page edge, so the right side was cut off in the PDF. Mermaid and PlantUML diagrams are now scaled down to the page width and centered, as in the preview. (#683)
+
 ## [1.2.1](https://github.com/Bokuchi-Editor/bokuchi/compare/v1.2.0...v1.2.1) - 2026-11-10
 
 ### Added

@@ -397,6 +397,20 @@ ${tableCSS}
             height: auto;
         }
 
+        /* Diagrams come out at their natural pixel size; a wide one (e.g. a
+           PlantUML mindmap) would run past the page edge and get clipped in the
+           PDF (#683). Scale them down like the preview does. */
+        .mermaid-diagram, .plantuml-diagram {
+            display: flex;
+            justify-content: center;
+            margin: 1em 0;
+        }
+
+        .mermaid-diagram svg, .plantuml-diagram svg {
+            max-width: 100%;
+            height: auto;
+        }
+
         /* The code element only ever appears as <pre><code class="hljs">, and the
            enclosing <pre> already paints the code background. Keep <code> itself
            transparent so the single translucent background lives on <pre> alone:
