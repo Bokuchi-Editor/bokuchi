@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/Bokuchi-Editor/bokuchi/compare/v1.2.1...HEAD)
 
+### Added
+
+- Native Windows on ARM installer (`Bokuchi_x.y.z_arm64-setup.exe`), built by CI on a GitHub-hosted arm64 runner and attached to each release. The built-in updater picks it up through a `windows-aarch64` entry in `latest.json`, so ARM64 laptops no longer need x64 emulation. (#680)
+
 ## [1.2.1](https://github.com/Bokuchi-Editor/bokuchi/compare/v1.2.0...v1.2.1) - 2026-11-10
 
 ### Added

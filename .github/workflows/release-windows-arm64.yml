@@ -1,0 +1,111 @@
+name: Build Windows ARM64 Release
+
+on:
+  release:
+    types: [published]
+  # Manual runs build the installer from the selected ref and keep it as a
+  # workflow artifact; nothing is attached to a release.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # Native Windows on ARM installer (NSIS), built on a GitHub-hosted arm64
+  # runner. The x64 installer is still built locally (build/build-windows.sh).
+  build-windows-arm64:
+    runs-on: windows-11-arm
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (toolchain via input)
+        with:
+          toolchain: stable
+          targets: aarch64-pc-windows-msvc
+
+      - name: Verify updater signing key
+        run: bash scripts/verify-updater-signing-key.sh
+
+      - name: Build application (NSIS only)
+        # Updater artifacts (.sig) are only created when the signing key is
+        # available, so manual runs on forks without the secret still build.
+        # The override goes through a file because npm runs scripts via cmd.exe
+        # on Windows, which mangles inline JSON quoting.
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+            npm run tauri:build -- --target aarch64-pc-windows-msvc --bundles nsis
+          else
+            echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/no-updater.json"
+            npm run tauri:build -- --target aarch64-pc-windows-msvc --bundles nsis --config "$RUNNER_TEMP/no-updater.json"
+          fi
+
+      - name: Get version
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> $GITHUB_OUTPUT
+
+      - name: Upload workflow artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bokuchi-windows-arm64
+          path: ./src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/Bokuchi_${{ steps.version.outputs.version }}_arm64-setup.exe*
+          if-no-files-found: error
+
+      - name: Upload release assets
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: |
+            ./src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/Bokuchi_${{ steps.version.outputs.version }}_arm64-setup.exe
+            ./src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/Bokuchi_${{ steps.version.outputs.version }}_arm64-setup.exe.sig
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add windows-aarch64 to latest.json
+        # latest.json is generated locally (npm run generate-latest-json) and
+        # attached to the release by hand. If it is not there yet, skip with a
+        # warning; ARM64 users then stay on their version until the next release.
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        # Only a missing latest.json is skipped; any other failure (network,
+        # permissions, download) fails the job so the missing updater entry is
+        # not silently ignored. The asset list is fetched first so that the
+        # download step itself never has to be tolerated.
+        run: |
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' | tr -d '\r')
+          if ! grep -qx latest.json <<<"$assets"; then
+            echo "::warning::latest.json is not attached to $TAG; windows-aarch64 was not added to the updater manifest."
+            exit 0
+          fi
+          gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP"
+          node scripts/add-latest-json-platform.js \
+            "$RUNNER_TEMP/latest.json" \
+            windows-aarch64 \
+            "src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/Bokuchi_${VERSION}_arm64-setup.exe.sig" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Bokuchi_${VERSION}_arm64-setup.exe"
+          gh release upload "$TAG" "$RUNNER_TEMP/latest.json" --clobber
