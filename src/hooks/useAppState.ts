@@ -8,6 +8,7 @@ import { SettingsFocusTarget } from '../types/settingsFocus';
 import { useEditorFocus } from './useEditorFocus';
 import { useFolderTree } from './useFolderTree';
 import { rotateViewMode as rotateViewModeUtil } from '../utils/viewModeUtils';
+import { needsSaveConfirmation } from '../utils/tabClose';
 import { revealInFileManager } from '../utils/revealInFileManager';
 
 // Extracted sub-hooks
@@ -373,8 +374,8 @@ export const useAppState = () => {
 
   const handleCloseOtherTabs = useCallback((tabId: string) => {
     const targets = tabs.filter(tab => tab.id !== tabId && !tab.isPinned);
-    const cleanIds = targets.filter(tab => !tab.isModified).map(tab => tab.id);
-    const dirtyIds = targets.filter(tab => tab.isModified).map(tab => tab.id);
+    const cleanIds = targets.filter(tab => !needsSaveConfirmation(tab)).map(tab => tab.id);
+    const dirtyIds = targets.filter(tab => needsSaveConfirmation(tab)).map(tab => tab.id);
     if (cleanIds.length > 0) {
       removeTabs(cleanIds);
     }
@@ -387,8 +388,8 @@ export const useAppState = () => {
     const tabIndex = tabs.findIndex(t => t.id === tabId);
     if (tabIndex === -1) return;
     const targets = tabs.slice(tabIndex + 1).filter(tab => !tab.isPinned);
-    const cleanIds = targets.filter(tab => !tab.isModified).map(tab => tab.id);
-    const dirtyIds = targets.filter(tab => tab.isModified).map(tab => tab.id);
+    const cleanIds = targets.filter(tab => !needsSaveConfirmation(tab)).map(tab => tab.id);
+    const dirtyIds = targets.filter(tab => needsSaveConfirmation(tab)).map(tab => tab.id);
     if (cleanIds.length > 0) {
       removeTabs(cleanIds);
     }
@@ -399,8 +400,8 @@ export const useAppState = () => {
 
   const handleCloseAllTabs = useCallback(() => {
     const targets = tabs.filter(tab => !tab.isPinned);
-    const cleanIds = targets.filter(tab => !tab.isModified).map(tab => tab.id);
-    const dirtyIds = targets.filter(tab => tab.isModified).map(tab => tab.id);
+    const cleanIds = targets.filter(tab => !needsSaveConfirmation(tab)).map(tab => tab.id);
+    const dirtyIds = targets.filter(tab => needsSaveConfirmation(tab)).map(tab => tab.id);
     if (cleanIds.length > 0) {
       removeTabs(cleanIds);
     }
