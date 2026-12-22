@@ -69,6 +69,11 @@ describe('generateExportCSS', () => {
     expect(css).toContain('height: auto');
   });
 
+  it('scales Mermaid and PlantUML diagrams down to the page width (#683)', () => {
+    const css = generateExportCSS(getExportThemeColors());
+    expect(css).toMatch(/\.mermaid-diagram svg,\s*\.plantuml-diagram svg\s*\{[^}]*max-width: 100%;[^}]*height: auto;/);
+  });
+
   it('uses auto-wrap as the default table layout', () => {
     const colors = getExportThemeColors();
     const css = generateExportCSS(colors);
