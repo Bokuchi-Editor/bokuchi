@@ -604,6 +604,7 @@ const AppContent: React.FC<AppContentProps> = ({
                   </Box>
                   <Box sx={{ flex: 1, minWidth: 0, overflow: 'hidden', borderLeft: 1, borderColor: 'divider', boxSizing: 'border-box' }}>
                     <Preview
+                      tabId={activeTab.id}
                       content={activeTab.content}
                       darkMode={isDarkTheme(theme as ThemeName)}
                       theme={theme}
@@ -671,6 +672,7 @@ const AppContent: React.FC<AppContentProps> = ({
               {viewMode === 'preview' && (
                 <Box sx={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
                   <Preview
+                    tabId={activeTab.id}
                     content={activeTab.content}
                     darkMode={isDarkTheme(theme as ThemeName)}
                     theme={theme}

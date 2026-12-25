@@ -60,6 +60,35 @@ describe('useProcessedMarkdown', () => {
     expect(result.current.processedContent).toBe('# Hello');
   });
 
+  it('hides the previous tab HTML until the active tab is rendered', async () => {
+    const { result, rerender } = renderHook(
+      ({ content, documentKey }) => useProcessedMarkdown({ ...baseParams, content, documentKey }),
+      { initialProps: { content: '# First tab', documentKey: 'first' } },
+    );
+    await waitFor(() => expect(result.current.htmlContent).toContain('First tab'));
+
+    rerender({ content: '# Second tab', documentKey: 'second' });
+    expect(result.current.htmlContent).toBe('');
+    expect(result.current.isHtmlReady).toBe(false);
+    await waitFor(() => expect(result.current.htmlContent).toContain('Second tab'));
+    expect(result.current.isHtmlReady).toBe(true);
+  });
+
+  it('keeps the last Markdown render while the same tab displays Marp', async () => {
+    const { result, rerender } = renderHook(
+      ({ content, enabled }) => useProcessedMarkdown({ ...baseParams, content, enabled }),
+      { initialProps: { content: '# Markdown', enabled: true } },
+    );
+    await waitFor(() => expect(result.current.htmlContent).toContain('Markdown'));
+
+    rerender({ content: '# Slides', enabled: false });
+    expect(variableApi.processMarkdown).toHaveBeenCalledTimes(1);
+    expect(result.current.htmlContent).toContain('Markdown');
+
+    rerender({ content: '# Edited Markdown', enabled: true });
+    await waitFor(() => expect(result.current.htmlContent).toContain('Edited Markdown'));
+  });
+
   it('clears the preview when content becomes empty', async () => {
     const { result, rerender } = renderProcessedMarkdown('# Hello');
     await waitFor(() => expect(result.current.htmlContent).toContain('Hello'));
