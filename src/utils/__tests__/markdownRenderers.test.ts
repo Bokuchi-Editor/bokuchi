@@ -264,6 +264,36 @@ describe('processKatex', () => {
     expect(html).not.toContain('katex-display');
   });
 
+  it('does not match inline math across paragraph boundaries', async () => {
+    const input = '$hogehoge\n\n#タイトル\n\n日本語englishテキスト\n\n500$';
+    const { markdown, html } = await render(input);
+    expect(markdown).toBe(input);
+    expect(html).toBe(input);
+    expect(contentHasKatex(input)).toBe(false);
+  });
+
+  it('does not treat escaped dollar signs as inline math delimiters', async () => {
+    const input = '価格は \\$5 から $10 まで';
+    const { markdown, html } = await render(input);
+    expect(markdown).toBe(input);
+    expect(html).toBe(input);
+    expect(contentHasKatex(input)).toBe(false);
+  });
+
+  it('finds valid inline math after an escaped dollar sign', async () => {
+    const { html } = await render('価格は \\$5、式は $x$');
+    expect(html).toContain('価格は \\$5、式は <span class="katex">x</span>');
+    expect(contentHasKatex('価格は \\$5、式は $x$')).toBe(true);
+  });
+
+  it('does not treat currency amounts as inline math', async () => {
+    const input = '価格は $5 から $10 まで';
+    const { markdown, html } = await render(input);
+    expect(markdown).toBe(input);
+    expect(html).toBe(input);
+    expect(contentHasKatex(input)).toBe(false);
+  });
+
   it('does not process math inside code blocks', async () => {
     const input = '```\n$x^2$\n```';
     const { markdown, html } = await render(input);
