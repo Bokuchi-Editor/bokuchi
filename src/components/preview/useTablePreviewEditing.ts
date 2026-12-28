@@ -9,6 +9,7 @@ import {
   type NavDir,
   type ParsedTable,
 } from '../../utils/tableFormatter';
+import { createEditorWidthMeasurer } from '../../utils/tableWidthMeasurer';
 
 /** Delay before hiding the "edit table" affordance after the cursor leaves (ms). */
 const HOVER_HIDE_DELAY_MS = 200;
@@ -241,7 +242,12 @@ export function useTablePreviewEditing({
   const handleTableApply = useCallback((newTable: ParsedTable) => {
     const cur = editTableRef.current;
     if (cur) {
-      const updated = applyTableReplace(contentRef.current, cur.ti, newTable);
+      const updated = applyTableReplace(
+        contentRef.current,
+        cur.ti,
+        newTable,
+        createEditorWidthMeasurer(),
+      );
       if (updated !== null && updated !== contentRef.current) {
         onContentChangeRef.current?.(updated);
       }

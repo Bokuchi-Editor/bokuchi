@@ -18,6 +18,7 @@ import {
   getCellContentRange,
   formatTableAtLine,
 } from './tableFormatter';
+import { createEditorWidthMeasurer } from './tableWidthMeasurer';
 
 type IEditor = editor.IStandaloneCodeEditor;
 
@@ -52,7 +53,8 @@ export function formatTableInEditor(ed: IEditor | null): boolean {
   const pos = ed.getPosition();
   if (!model || !pos) return false;
 
-  const result = formatTableAtLine(model.getLinesContent(), pos.lineNumber);
+  const measureWidth = createEditorWidthMeasurer(ed.getDomNode?.() ?? null);
+  const result = formatTableAtLine(model.getLinesContent(), pos.lineNumber, measureWidth);
   if (!result) return false;
 
   ed.executeEdits('format-table', [

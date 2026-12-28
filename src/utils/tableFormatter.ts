@@ -20,27 +20,77 @@ export interface ParsedTable {
 }
 
 // ---------------------------------------------------------------------------
-// Display width (CJK aware)
+// Display width (CJK and combining-mark aware fallback)
 // ---------------------------------------------------------------------------
 
 /**
+ * Measures the rendered width of a text string in arbitrary consistent units
+ * (monospace columns for the pure fallback, or CSS pixels when backed by a
+ * live Canvas measurer using the editor's actual font).
+ */
+export type TextWidthMeasurer = (text: string) => number;
+
+/**
+ * Zero-width Unicode general categories: nonspacing combining marks (including
+ * Devanagari vowel signs, virama, anusvara, nukta, and NFD dakuten), enclosing
+ * marks, format chars (ZWJ/ZWNJ/BOM/bidi), and control chars.
+ */
+const ZERO_WIDTH_CATEGORY_RE = /^[\p{Mn}\p{Me}\p{Cf}\p{Cc}]$/u;
+
+function isZeroWidthChar(ch: string, cp: number): boolean {
+  if (
+    (cp >= 0x1160 && cp <= 0x11ff) || // Hangul Jamo medial vowels & trailing consonants
+    (cp >= 0xd7b0 && cp <= 0xd7ff) || // Hangul Jamo Extended-B
+    (cp >= 0xfe00 && cp <= 0xfe0f) || // Variation Selectors
+    (cp >= 0xe0100 && cp <= 0xe01ef) // Variation Selectors Supplement
+  ) {
+    return true;
+  }
+  return ZERO_WIDTH_CATEGORY_RE.test(ch);
+}
+
+/** Extended pictographic or regional indicator (emoji graphemes render wide). */
+const EMOJI_GRAPHEME_RE = /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]{2}/u;
+
+interface GraphemeSegmenter {
+  segment(input: string): Iterable<{ segment: string }>;
+}
+
+type IntlWithSegmenter = typeof Intl & {
+  Segmenter?: new (
+    locales?: string | string[],
+    options?: { granularity: 'grapheme' | 'word' | 'sentence' },
+  ) => GraphemeSegmenter;
+};
+
+const SegmenterCtor =
+  typeof Intl !== 'undefined' ? (Intl as IntlWithSegmenter).Segmenter : undefined;
+
+const graphemeSegmenter: GraphemeSegmenter | null =
+  typeof SegmenterCtor === 'function'
+    ? new SegmenterCtor(undefined, { granularity: 'grapheme' })
+    : null;
+
+/**
  * Whether a code point is rendered as a full / wide glyph in a monospace font.
- * Used so that Japanese (and other CJK) tables align visually, since wide
- * characters occupy two columns. Alignment is only exact in monospace fonts.
+ * Used as the pure fallback when live font metrics are unavailable.
  */
 function isWideChar(cp: number): boolean {
   return (
-    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
+    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo (leading consonants)
     cp === 0x2329 ||
     cp === 0x232a ||
-    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals .. Kangxi
-    (cp >= 0x3041 && cp <= 0x33ff) || // Hiragana, Katakana, CJK symbols & punct
+    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals .. CJK symbols & punct
+    (cp >= 0x3041 && cp <= 0x33ff) || // Hiragana, Katakana, Bopomofo, Hangul Compat Jamo, CJK
     (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Ext A
     (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified Ideographs
     (cp >= 0xa000 && cp <= 0xa4cf) || // Yi
+    (cp >= 0xa960 && cp <= 0xa97f) || // Hangul Jamo Extended-A
     (cp >= 0xac00 && cp <= 0xd7a3) || // Hangul Syllables
     (cp >= 0xf900 && cp <= 0xfaff) || // CJK Compatibility Ideographs
+    (cp >= 0xfe10 && cp <= 0xfe19) || // Vertical Forms
     (cp >= 0xfe30 && cp <= 0xfe4f) || // CJK Compatibility Forms
+    (cp >= 0xfe50 && cp <= 0xfe6b) || // Small Form Variants
     (cp >= 0xff00 && cp <= 0xff60) || // Fullwidth Forms
     (cp >= 0xffe0 && cp <= 0xffe6) ||
     (cp >= 0x1f300 && cp <= 0x1faff) || // Emoji (treated as wide)
@@ -48,11 +98,34 @@ function isWideChar(cp: number): boolean {
   );
 }
 
-/** Visual width of a string in monospace columns (wide chars count as 2). */
-export function displayWidth(s: string): number {
+function codePointsWidth(s: string): number {
   let w = 0;
   for (const ch of s) {
-    w += isWideChar(ch.codePointAt(0)!) ? 2 : 1;
+    const cp = ch.codePointAt(0)!;
+    if (isZeroWidthChar(ch, cp)) continue;
+    w += isWideChar(cp) ? 2 : 1;
+  }
+  return w;
+}
+
+/**
+ * Visual width of a string in monospace columns (wide chars and emoji
+ * graphemes count as 2, combining/zero-width marks count as 0, narrow chars
+ * count as 1).
+ */
+export function displayWidth(s: string): number {
+  if (!s) return 0;
+  if (!graphemeSegmenter) return codePointsWidth(s);
+
+  let w = 0;
+  for (const { segment } of graphemeSegmenter.segment(s)) {
+    // Emoji sequences (ZWJ families, flags, skin-tone modifiers, VS16 hearts)
+    // render as a single wide glyph rather than the sum of their code points.
+    if (EMOJI_GRAPHEME_RE.test(segment)) {
+      w += 2;
+      continue;
+    }
+    w += codePointsWidth(segment);
   }
   return w;
 }
@@ -191,8 +264,46 @@ export function parseTableBlock(blockLines: string[]): ParsedTable {
 // Serialization (pretty-printing)
 // ---------------------------------------------------------------------------
 
-function padCell(cell: string, width: number, align: Align): string {
-  const pad = width - displayWidth(cell);
+interface UnitMetrics {
+  measure: TextWidthMeasurer;
+  space: number;
+  hyphen: number;
+  colon: number;
+}
+
+function resolveMetrics(measureWidth?: TextWidthMeasurer): UnitMetrics {
+  const fn = measureWidth ?? displayWidth;
+  const space = fn(' ');
+  const hyphen = fn('-');
+  const colon = fn(':');
+  if (
+    !Number.isFinite(space) ||
+    space <= 0 ||
+    !Number.isFinite(hyphen) ||
+    hyphen <= 0 ||
+    !Number.isFinite(colon) ||
+    colon <= 0
+  ) {
+    return { measure: displayWidth, space: 1, hyphen: 1, colon: 1 };
+  }
+  return { measure: fn, space, hyphen, colon };
+}
+
+function minSeparatorWidth(align: Align, m: UnitMetrics): number {
+  switch (align) {
+    case 'left':
+    case 'right':
+      return m.colon + 2 * m.hyphen;
+    case 'center':
+      return 2 * m.colon + m.hyphen;
+    default:
+      return 3 * m.hyphen;
+  }
+}
+
+function padCell(cell: string, targetWidth: number, align: Align, m: UnitMetrics): string {
+  const delta = targetWidth - m.measure(cell);
+  const pad = Math.round(delta / m.space);
   if (pad <= 0) return cell;
   if (align === 'right') return ' '.repeat(pad) + cell;
   if (align === 'center') {
@@ -202,25 +313,40 @@ function padCell(cell: string, width: number, align: Align): string {
   return cell + ' '.repeat(pad);
 }
 
-function separatorCell(width: number, align: Align): string {
+function separatorCell(targetWidth: number, align: Align, m: UnitMetrics): string {
   switch (align) {
-    case 'left':
-      return ':' + '-'.repeat(width - 1);
-    case 'right':
-      return '-'.repeat(width - 1) + ':';
-    case 'center':
-      return ':' + '-'.repeat(width - 2) + ':';
-    default:
-      return '-'.repeat(width);
+    case 'left': {
+      const dashes = Math.max(2, Math.round((targetWidth - m.colon) / m.hyphen));
+      return ':' + '-'.repeat(dashes);
+    }
+    case 'right': {
+      const dashes = Math.max(2, Math.round((targetWidth - m.colon) / m.hyphen));
+      return '-'.repeat(dashes) + ':';
+    }
+    case 'center': {
+      const dashes = Math.max(1, Math.round((targetWidth - 2 * m.colon) / m.hyphen));
+      return ':' + '-'.repeat(dashes) + ':';
+    }
+    default: {
+      const dashes = Math.max(3, Math.round(targetWidth / m.hyphen));
+      return '-'.repeat(dashes);
+    }
   }
 }
 
 /**
  * Render a parsed table back to Markdown, padding every column to its widest
- * cell (min 3 for the delimiter) and encoding alignment in the separator row.
- * Idempotent: serialize(parse(serialize(x))) === serialize(x).
+ * cell (min 3 chars for the delimiter) and encoding alignment in the separator
+ * row. Accepts an optional `measureWidth` (e.g. Canvas font metrics) to pad
+ * columns to the nearest space width when fallback fonts have non-2:1 or
+ * proportional widths (up to ±0.5 space width rounding error per column).
+ * Idempotent: serialize(parse(serialize(x, m)), m) === serialize(x, m).
  */
-export function serializeTable(table: ParsedTable): string {
+export function serializeTable(
+  table: ParsedTable,
+  measureWidth?: TextWidthMeasurer,
+): string {
+  const m = resolveMetrics(measureWidth);
   const n = columnCount(table);
   const header = padRowArray(table.header, n);
   const alignments = padAlign(table.alignments, n);
@@ -228,17 +354,17 @@ export function serializeTable(table: ParsedTable): string {
 
   const widths: number[] = [];
   for (let c = 0; c < n; c++) {
-    let w = displayWidth(header[c]);
-    for (const r of rows) w = Math.max(w, displayWidth(r[c]));
-    widths.push(Math.max(w, 3));
+    let w = m.measure(header[c]);
+    for (const r of rows) w = Math.max(w, m.measure(r[c]));
+    widths.push(Math.max(w, minSeparatorWidth(alignments[c], m)));
   }
 
   const renderRow = (cells: string[]) =>
-    '| ' + cells.map((c, i) => padCell(c, widths[i], alignments[i])).join(' | ') + ' |';
+    '| ' + cells.map((c, i) => padCell(c, widths[i], alignments[i], m)).join(' | ') + ' |';
 
   const lines: string[] = [];
   lines.push(renderRow(header));
-  lines.push('| ' + widths.map((w, i) => separatorCell(w, alignments[i])).join(' | ') + ' |');
+  lines.push('| ' + widths.map((w, i) => separatorCell(w, alignments[i], m)).join(' | ') + ' |');
   for (const r of rows) lines.push(renderRow(r));
   return lines.join('\n');
 }
@@ -420,11 +546,12 @@ export function moveColumn(table: ParsedTable, from: number, to: number): Parsed
 export function formatTableAtLine(
   lines: string[],
   cursorLine: number,
+  measureWidth?: TextWidthMeasurer,
 ): { start: number; end: number; text: string } | null {
   const block = findTableBlock(lines, cursorLine);
   if (!block) return null;
   const blockLines = lines.slice(block.start - 1, block.end);
-  const text = serializeTable(parseTableBlock(blockLines));
+  const text = serializeTable(parseTableBlock(blockLines), measureWidth);
   return { start: block.start, end: block.end, text };
 }
 
@@ -478,12 +605,13 @@ export function applyTableReplace(
   content: string,
   blockIndex: number,
   table: ParsedTable,
+  measureWidth?: TextWidthMeasurer,
 ): string | null {
   const lines = content.split(/\r?\n/);
   const blocks = findAllTableBlocks(lines);
   const block = blocks[blockIndex];
   if (!block) return null;
-  const serialized = serializeTable(table).split('\n');
+  const serialized = serializeTable(table, measureWidth).split('\n');
   const before = lines.slice(0, block.start - 1);
   const after = lines.slice(block.end);
   return [...before, ...serialized, ...after].join(detectEol(content));
