@@ -289,21 +289,20 @@ function resolveMetrics(measureWidth?: TextWidthMeasurer): UnitMetrics {
   return { measure: fn, space, hyphen, colon };
 }
 
-function minSeparatorWidth(align: Align, m: UnitMetrics): number {
+function minSeparatorText(align: Align): string {
   switch (align) {
     case 'left':
+      return ':--';
     case 'right':
-      return m.colon + 2 * m.hyphen;
+      return '--:';
     case 'center':
-      return 2 * m.colon + m.hyphen;
+      return ':-:';
     default:
-      return 3 * m.hyphen;
+      return '---';
   }
 }
 
-function padCell(cell: string, targetWidth: number, align: Align, m: UnitMetrics): string {
-  const delta = targetWidth - m.measure(cell);
-  const pad = Math.round(delta / m.space);
+function applyCellPadding(cell: string, pad: number, align: Align): string {
   if (pad <= 0) return cell;
   if (align === 'right') return ' '.repeat(pad) + cell;
   if (align === 'center') {
@@ -313,33 +312,35 @@ function padCell(cell: string, targetWidth: number, align: Align, m: UnitMetrics
   return cell + ' '.repeat(pad);
 }
 
-function separatorCell(targetWidth: number, align: Align, m: UnitMetrics): string {
+function buildSeparatorCell(targetSpan: number, align: Align, m: UnitMetrics): string {
   switch (align) {
     case 'left': {
-      const dashes = Math.max(2, Math.round((targetWidth - m.colon) / m.hyphen));
+      const dashes = Math.max(2, Math.round((targetSpan - m.colon) / m.hyphen));
       return ':' + '-'.repeat(dashes);
     }
     case 'right': {
-      const dashes = Math.max(2, Math.round((targetWidth - m.colon) / m.hyphen));
+      const dashes = Math.max(2, Math.round((targetSpan - m.colon) / m.hyphen));
       return '-'.repeat(dashes) + ':';
     }
     case 'center': {
-      const dashes = Math.max(1, Math.round((targetWidth - 2 * m.colon) / m.hyphen));
+      const dashes = Math.max(1, Math.round((targetSpan - 2 * m.colon) / m.hyphen));
       return ':' + '-'.repeat(dashes) + ':';
     }
     default: {
-      const dashes = Math.max(3, Math.round(targetWidth / m.hyphen));
+      const dashes = Math.max(3, Math.round(targetSpan / m.hyphen));
       return '-'.repeat(dashes);
     }
   }
 }
 
 /**
- * Render a parsed table back to Markdown, padding every column to its widest
- * cell (min 3 chars for the delimiter) and encoding alignment in the separator
- * row. Accepts an optional `measureWidth` (e.g. Canvas font metrics) to pad
- * columns to the nearest space width when fallback fonts have non-2:1 or
- * proportional widths (up to ±0.5 space width rounding error per column).
+ * Render a parsed table back to Markdown, padding columns and encoding
+ * alignment in the separator row (min 3 chars per delimiter).
+ *
+ * Accepts an optional `measureWidth` (e.g. Canvas font metrics). Each column's
+ * target pipe position is computed from the cumulative width from line start so
+ * per-column ±0.5-space rounding residuals are compensated in subsequent columns
+ * instead of drifting across trailing pipes.
  * Idempotent: serialize(parse(serialize(x, m)), m) === serialize(x, m).
  */
 export function serializeTable(
@@ -352,21 +353,35 @@ export function serializeTable(
   const alignments = padAlign(table.alignments, n);
   const rows = table.rows.map((r) => padRowArray(r, n));
 
-  const widths: number[] = [];
+  const dataRows = [header, ...rows];
+  const dataLines = dataRows.map(() => '| ');
+  let sepLine = '| ';
+
   for (let c = 0; c < n; c++) {
-    let w = m.measure(header[c]);
-    for (const r of rows) w = Math.max(w, m.measure(r[c]));
-    widths.push(Math.max(w, minSeparatorWidth(alignments[c], m)));
+    const align = alignments[c];
+    const suffix = c < n - 1 ? ' | ' : ' |';
+
+    // Measure cumulative widths from line start for every row at column c so
+    // any rounding error from earlier columns is absorbed in this column.
+    const rawEnds = dataRows.map((row, r) => m.measure(dataLines[r] + row[c]));
+    const sepStart = m.measure(sepLine);
+    const sepMinEnd = m.measure(sepLine + minSeparatorText(align));
+
+    let targetEnd = sepMinEnd;
+    for (const end of rawEnds) {
+      if (end > targetEnd) targetEnd = end;
+    }
+
+    for (let r = 0; r < dataRows.length; r++) {
+      const pad = Math.max(0, Math.round((targetEnd - rawEnds[r]) / m.space));
+      dataLines[r] += applyCellPadding(dataRows[r][c], pad, align) + suffix;
+    }
+
+    const sepCell = buildSeparatorCell(targetEnd - sepStart, align, m);
+    sepLine += sepCell + suffix;
   }
 
-  const renderRow = (cells: string[]) =>
-    '| ' + cells.map((c, i) => padCell(c, widths[i], alignments[i], m)).join(' | ') + ' |';
-
-  const lines: string[] = [];
-  lines.push(renderRow(header));
-  lines.push('| ' + widths.map((w, i) => separatorCell(w, alignments[i], m)).join(' | ') + ' |');
-  for (const r of rows) lines.push(renderRow(r));
-  return lines.join('\n');
+  return [dataLines[0], sepLine, ...dataLines.slice(1)].join('\n');
 }
 
 // ---------------------------------------------------------------------------

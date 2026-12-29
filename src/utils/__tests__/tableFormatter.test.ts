@@ -204,9 +204,9 @@ describe('tableFormatter', () => {
       expect(r2).toBe('| A    | 2   |');
     });
 
-    // T-TF-16b: custom pixel measurer pads each column to the nearest space
-    // width for non-2:1 fallback fonts (e.g. Menlo 8.43px vs CJK/Hangul 14.0px).
-    it('T-TF-16b: pads Japanese, Korean, and Chinese columns using pixel metrics', () => {
+    // T-TF-16b: cumulative line-start measurement keeps every vertical pipe
+    // aligned within one space width (±0.5 space) across non-2:1 fallback fonts.
+    it('T-TF-16b: aligns Japanese, Korean, and Chinese pipe positions from line start', () => {
       const spacePx = 8.43;
       const cjkPx = 14.0;
       const measurePx = (text: string) => {
@@ -228,15 +228,20 @@ describe('tableFormatter', () => {
       const formatted = serializeTable(parseTableBlock(block), measurePx);
       const lines = formatted.split('\n');
 
-      // Within each column, rounding padding to the nearest space keeps the
-      // rendered width spread across rows within one space width (±0.5 space).
-      const colCount = 3;
-      for (let c = 0; c < colCount; c++) {
-        const colWidths = lines.map((line) => {
-          const segs = line.slice(1, -1).split('|');
-          return measurePx(segs[c]);
-        });
-        const spread = Math.max(...colWidths) - Math.min(...colWidths);
+      // Measuring from line start prevents rounding residuals from accumulating
+      // across columns, so every pipe column stays within one space width.
+      const pipeXPositions = lines.map((line) => {
+        const xs: number[] = [];
+        for (let i = 0; i < line.length; i++) {
+          if (line[i] === '|') xs.push(measurePx(line.slice(0, i)));
+        }
+        return xs;
+      });
+
+      const pipeCount = pipeXPositions[0].length;
+      for (let p = 0; p < pipeCount; p++) {
+        const xs = pipeXPositions.map((row) => row[p]);
+        const spread = Math.max(...xs) - Math.min(...xs);
         expect(spread).toBeLessThanOrEqual(spacePx);
       }
 
@@ -245,50 +250,98 @@ describe('tableFormatter', () => {
     });
 
     // T-TF-16c: Hindi (Devanagari) with proportional shaped glyph widths
-    it('T-TF-16c: aligns Hindi (Devanagari) tables using shaped pixel widths', () => {
+    it('T-TF-16c: aligns Hindi (Devanagari) pipe positions using shaped pixel widths', () => {
       const spacePx = 8.43;
       const shapedWidths: Record<string, number> = {
         'भाषा': 29.5,
         'विवरण': 38.2,
+        'टिप्पणी': 45.1,
         'हिन्दी': 31.0,
         'यह एक परीक्षण है': 94.6,
+        'सही': 23.4,
         'नमस्ते': 37.8,
-        'English': 7 * spacePx,
-        'Test': 4 * spacePx,
+        'धन्यवाद': 52.3,
       };
+      // Measure full line prefixes by substituting known shaped Hindi phrases
+      // and counting remaining ASCII characters at `spacePx`.
+      const phrases = Object.keys(shapedWidths).sort((a, b) => b.length - a.length);
       const measureHindi = (text: string) => {
-        if (text in shapedWidths) return shapedWidths[text];
-        // Pure ASCII / spaces / hyphens / colons
-        return text.length * spacePx;
+        let rest = text;
+        let w = 0;
+        for (const phrase of phrases) {
+          while (rest.includes(phrase)) {
+            w += shapedWidths[phrase];
+            rest = rest.replace(phrase, '');
+          }
+        }
+        return w + rest.length * spacePx;
       };
 
       const block = [
-        '| भाषा | विवरण |',
-        '| :--- | ---: |',
-        '| हिन्दी | यह एक परीक्षण है |',
-        '| नमस्ते | Test |',
-        '| English | Test |',
+        '| भाषा | विवरण | टिप्पणी |',
+        '| :--- | :---: | ---: |',
+        '| हिन्दी | यह एक परीक्षण है | सही |',
+        '| नमस्ते | Test | धन्यवाद |',
+        '| English | Test | OK |',
       ];
       const formatted = serializeTable(parseTableBlock(block), measureHindi);
       const lines = formatted.split('\n');
 
-      // Measure visual width of each cell segment (excluding outer pipes/spaces)
-      const measureCellSegment = (seg: string) => {
-        const trimmed = seg.trim();
-        const padCount = seg.length - trimmed.length;
-        return measureHindi(trimmed) + padCount * spacePx;
-      };
+      const pipeXPositions = lines.map((line) => {
+        const xs: number[] = [];
+        for (let i = 0; i < line.length; i++) {
+          if (line[i] === '|') xs.push(measureHindi(line.slice(0, i)));
+        }
+        return xs;
+      });
 
-      for (const colIdx of [0, 1]) {
-        const colWidths = lines.map((line) => {
-          const segs = line.slice(1, -1).split('|');
-          return measureCellSegment(segs[colIdx]);
-        });
-        const spread = Math.max(...colWidths) - Math.min(...colWidths);
+      const pipeCount = pipeXPositions[0].length;
+      for (let p = 0; p < pipeCount; p++) {
+        const xs = pipeXPositions.map((row) => row[p]);
+        const spread = Math.max(...xs) - Math.min(...xs);
         expect(spread).toBeLessThanOrEqual(spacePx);
       }
 
       expect(serializeTable(parseTableBlock(lines), measureHindi)).toBe(formatted);
+    });
+
+    // T-TF-16e: worst-case multi-column table where independent column padding
+    // would accumulate >1 space of drift at the trailing pipe.
+    it('T-TF-16e: prevents cumulative pipe drift across many columns', () => {
+      const spacePx = 8.43;
+      const cjkPx = 14.0;
+      const measurePx = (text: string) => {
+        let w = 0;
+        for (const ch of text) {
+          w += displayWidth(ch) === 2 ? cjkPx : spacePx;
+        }
+        return w;
+      };
+
+      // Each 2-char CJK cell is 28px vs 4-char ASCII 33.72px (+2.71px residual
+      // if padded independently, which would drift +13.55px over 5 columns).
+      const block = [
+        '| 名前 | 住所 | 備考 | 担当 | 状態 |',
+        '| --- | --- | --- | --- | --- |',
+        '| Name | Addr | Note | User | Stat |',
+        '| 太郎 | 東京 | 特記 | 佐藤 | 完了 |',
+      ];
+      const formatted = serializeTable(parseTableBlock(block), measurePx);
+      const lines = formatted.split('\n');
+
+      const pipeXPositions = lines.map((line) => {
+        const xs: number[] = [];
+        for (let i = 0; i < line.length; i++) {
+          if (line[i] === '|') xs.push(measurePx(line.slice(0, i)));
+        }
+        return xs;
+      });
+
+      for (let p = 0; p < pipeXPositions[0].length; p++) {
+        const xs = pipeXPositions.map((row) => row[p]);
+        const spread = Math.max(...xs) - Math.min(...xs);
+        expect(spread).toBeLessThanOrEqual(spacePx);
+      }
     });
 
     // T-TF-16d: falls back safely to displayWidth if measurer returns invalid values

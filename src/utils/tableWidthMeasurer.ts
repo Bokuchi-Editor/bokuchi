@@ -22,6 +22,9 @@ type Canvas2DWithLetterSpacing = CanvasRenderingContext2D & {
 };
 
 let sharedCanvas: HTMLCanvasElement | null = null;
+let lastAppliedCtx: Canvas2DWithLetterSpacing | null = null;
+let lastAppliedFont = '';
+let lastAppliedLetterSpacing = '';
 
 function getMeasureContext(): Canvas2DWithLetterSpacing | null {
   if (typeof document === 'undefined') return null;
@@ -66,10 +69,20 @@ export function createCanvasWidthMeasurer(spec: FontMetricsSpec): TextWidthMeasu
   const letterSpacing = normalizeLetterSpacing(spec.letterSpacing);
 
   const applyFont = () => {
+    if (
+      lastAppliedCtx === ctx &&
+      lastAppliedFont === cssFont &&
+      lastAppliedLetterSpacing === letterSpacing
+    ) {
+      return;
+    }
     ctx.font = cssFont;
     if ('letterSpacing' in ctx) {
       ctx.letterSpacing = letterSpacing;
     }
+    lastAppliedCtx = ctx;
+    lastAppliedFont = cssFont;
+    lastAppliedLetterSpacing = letterSpacing;
   };
 
   applyFont();
