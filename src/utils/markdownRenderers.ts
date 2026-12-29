@@ -212,17 +212,52 @@ export function reinitializeMermaid(dark: boolean) {
 // Detection patterns (no 'g' flag — .test() on global regex is stateful and
 // would skip matches on alternating calls due to lastIndex advancing)
 const DISPLAY_MATH_DETECT_RE = /\$\$([\s\S]*?)\$\$/;
-const INLINE_MATH_DETECT_RE = /(?<!\$)\$(?!\$)((?:[^$\\]|\\.)+)\$(?!\$)/;
 const MERMAID_BLOCK_DETECT_RE = /```mermaid\s*\n([\s\S]*?)```/;
 
 // Processing patterns (with 'g' flag for replace/exec loops)
 const DISPLAY_MATH_RE = /\$\$([\s\S]*?)\$\$/g;
-const INLINE_MATH_RE = /(?<!\$)\$(?!\$)((?:[^$\\]|\\.)+)\$(?!\$)/g;
+/** Replace inline math only within paragraphs and ignore escaped delimiters. */
+function replaceInlineMath(source: string, renderMath: (tex: string) => string): string {
+  return source.split(/(\r?\n[\t ]*\r?\n+)/).map((part) => {
+    if (/^\r?\n[\t ]*\r?\n+$/.test(part)) return part;
+    let result = '';
+    let cursor = 0;
+    const isEscaped = (index: number) => {
+      let slashes = 0;
+      for (let i = index - 1; i >= 0 && part[i] === '\\'; i--) slashes++;
+      return slashes % 2 === 1;
+    };
+    while (cursor < part.length) {
+      const open = part.indexOf('$', cursor);
+      if (open < 0) break;
+      if (part[open - 1] === '$' || part[open + 1] === '$' || isEscaped(open) || /\s/.test(part[open + 1] ?? '')) {
+        result += part.slice(cursor, open + 1);
+        cursor = open + 1;
+        continue;
+      }
+      let close = open + 1;
+      while (close < part.length) {
+        close = part.indexOf('$', close);
+        if (close < 0) break;
+        if (part[close - 1] !== '$' && part[close + 1] !== '$' && !isEscaped(close)) break;
+        close++;
+      }
+      if (close < 0 || close >= part.length || /\s/.test(part[close - 1]) || /\d/.test(part[close + 1] ?? '')) {
+        result += part.slice(cursor, open + 1);
+        cursor = open + 1;
+        continue;
+      }
+      result += part.slice(cursor, open) + renderMath(part.slice(open + 1, close));
+      cursor = close + 1;
+    }
+    return result + part.slice(cursor);
+  }).join('');
+}
 
 /** Check whether content contains KaTeX syntax (outside code blocks) */
 export function contentHasKatex(content: string): boolean {
   const stripped = stripCodeRegions(content);
-  return DISPLAY_MATH_DETECT_RE.test(stripped) || INLINE_MATH_DETECT_RE.test(stripped);
+  return DISPLAY_MATH_DETECT_RE.test(stripped) || replaceInlineMath(stripped, () => '\u0000') !== stripped;
 }
 
 /** Check whether content contains a mermaid fenced block */
@@ -284,7 +319,7 @@ export async function processKatex(markdown: string): Promise<ProcessedKatex> {
 
   // Process display math ($$...$$) first, then inline ($...$).
   result = result.replace(DISPLAY_MATH_RE, (_match, tex: string) => renderMath(tex, true));
-  result = result.replace(INLINE_MATH_RE, (_match, tex: string) => renderMath(tex, false));
+  result = replaceInlineMath(result, (tex) => renderMath(tex, false));
 
   // Restore code blocks
   result = restoreCode(result);
