@@ -39,8 +39,10 @@ import {
   contentHasKatex,
   contentHasMermaid,
   processKatex,
+  replaceMath,
   processMermaidBlocks,
   reinitializeMermaid,
+  type MathMatch,
 } from '../markdownRenderers';
 
 import { marked } from 'marked';
@@ -229,6 +231,35 @@ describe('contentHasKatex repeated calls', () => {
     expect(contentHasKatex(content)).toBe(true);
     expect(contentHasKatex(content)).toBe(true);
     expect(contentHasKatex(content)).toBe(true);
+  });
+});
+
+describe('replaceMath', () => {
+  const collect = (input: string) => {
+    const found: MathMatch[] = [];
+    const output = replaceMath(input, (math) => {
+      found.push(math);
+      return 'M';
+    });
+    return { found, output };
+  };
+
+  it('passes the expression, its mode and the replaced text, display math first', () => {
+    const { found, output } = collect('Inline $a$\n\n$$\nb\n$$\n\nend');
+    expect(output).toBe('Inline M\n\nM\n\nend');
+    expect(found).toEqual([
+      { tex: '\nb\n', displayMode: true, source: '$$\nb\n$$' },
+      { tex: 'a', displayMode: false, source: '$a$' },
+    ]);
+  });
+
+  it('leaves code untouched', () => {
+    const input = '`$a$`\n\n```\n$$b$$\n```';
+    expect(collect(input)).toEqual({ found: [], output: input });
+  });
+
+  it('restores inline code inside the replaced text', () => {
+    expect(collect('$a `b` c$').found[0].source).toBe('$a `b` c$');
   });
 });
 

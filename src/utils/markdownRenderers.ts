@@ -230,6 +230,29 @@ export function contentHasMermaid(content: string): boolean {
   return MERMAID_BLOCK_DETECT_RE.test(content);
 }
 
+/** One math expression found by {@link replaceMath}. */
+export interface MathMatch {
+  /** Expression between the delimiters. */
+  tex: string;
+  /** `true` for `$$...$$`, `false` for `$...$`. */
+  displayMode: boolean;
+  /** The replaced text, including the delimiters. */
+  source: string;
+}
+
+/**
+ * Replace every math expression outside code with the result of `replace`.
+ * Display math ($$...$$) is replaced first, then inline math ($...$).
+ */
+export function replaceMath(markdown: string, replace: (math: MathMatch) => string): string {
+  // Protect code blocks and inline code spans (lexer-accurate; issue #468)
+  const { masked, restore } = maskCodeRegions(markdown);
+  const result = masked
+    .replace(DISPLAY_MATH_RE, (match, tex: string) => replace({ tex, displayMode: true, source: restore(match) }))
+    .replace(INLINE_MATH_RE, (match, tex: string) => replace({ tex, displayMode: false, source: restore(match) }));
+  return restore(result);
+}
+
 /** Result of {@link processKatex}: placeholder-laden markdown plus a restore step. */
 export interface ProcessedKatex {
   /** Markdown where each math expression is replaced by an inert placeholder token. */
@@ -263,12 +286,8 @@ const makeKatexPlaceholder = (index: number) => `KaTeXmathPLACEHOLDER${index}END
 export async function processKatex(markdown: string): Promise<ProcessedKatex> {
   const katex = await getKatex();
 
-  // Protect code blocks and inline code spans (lexer-accurate; issue #468)
-  const { masked, restore: restoreCode } = maskCodeRegions(markdown);
-  let result = masked;
-
   const renderedMath: string[] = [];
-  const renderMath = (tex: string, displayMode: boolean): string => {
+  const result = replaceMath(markdown, ({ tex, displayMode }) => {
     let html: string;
     try {
       html = katex.renderToString(tex.trim(), { displayMode, throwOnError: false }).replace(/\n/g, '');
@@ -280,14 +299,7 @@ export async function processKatex(markdown: string): Promise<ProcessedKatex> {
     const placeholder = makeKatexPlaceholder(renderedMath.length);
     renderedMath.push(html);
     return placeholder;
-  };
-
-  // Process display math ($$...$$) first, then inline ($...$).
-  result = result.replace(DISPLAY_MATH_RE, (_match, tex: string) => renderMath(tex, true));
-  result = result.replace(INLINE_MATH_RE, (_match, tex: string) => renderMath(tex, false));
-
-  // Restore code blocks
-  result = restoreCode(result);
+  });
 
   const restore = (html: string): string =>
     html.replace(KATEX_PLACEHOLDER_RE, (_match, index: string) => renderedMath[parseInt(index)] ?? '');
