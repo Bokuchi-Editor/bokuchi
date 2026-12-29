@@ -44,6 +44,33 @@ describe('tableFormatter', () => {
       expect(displayWidth('日本語')).toBe(6);
       expect(displayWidth('a日')).toBe(3);
     });
+
+    // T-TF-02b: Korean (Hangul) and Chinese (Simplified/Traditional + punctuation)
+    it('T-TF-02b: counts Korean and Chinese characters as width 2', () => {
+      expect(displayWidth('한국어')).toBe(6);
+      expect(displayWidth('中文測試')).toBe(8);
+      expect(displayWidth('、。')).toBe(4);
+    });
+
+    // T-TF-02c: Combining marks and zero-width chars do not add width
+    it('T-TF-02c: treats combining marks (Devanagari, NFD dakuten, accents) as width 0', () => {
+      // NFD Japanese "が" (か + combining voiced mark U+3099) -> width 2, not 3
+      expect(displayWidth('か\u3099')).toBe(2);
+      // Latin combining acute: e + U+0301 -> width 1
+      expect(displayWidth('e\u0301')).toBe(1);
+      // Hindi "नमस्ते" = न(1) + म(1) + स(1) + ्(0) + त(1) + े(0) = 4
+      expect(displayWidth('नमस्ते')).toBe(4);
+      // Hindi "हिन्दी" = ह(1) + ि(1) + न(1) + ्(0) + द(1) + ी(1) = 5
+      expect(displayWidth('हिन्दी')).toBe(5);
+    });
+
+    // T-TF-02d: Emoji grapheme clusters count as width 2
+    it('T-TF-02d: counts multi-codepoint emoji graphemes as width 2', () => {
+      expect(displayWidth('😀')).toBe(2);
+      expect(displayWidth('🇯🇵')).toBe(2);
+      expect(displayWidth('👨‍👩‍👧‍👦')).toBe(2);
+      expect(displayWidth('👍🏽')).toBe(2);
+    });
   });
 
   describe('splitCells', () => {
@@ -175,6 +202,154 @@ describe('tableFormatter', () => {
       expect(h).toBe('| 名前 | x   |');
       expect(r1).toBe('| 太郎 | 1   |');
       expect(r2).toBe('| A    | 2   |');
+    });
+
+    // T-TF-16b: cumulative line-start measurement keeps every vertical pipe
+    // aligned within one space width (±0.5 space) across non-2:1 fallback fonts.
+    it('T-TF-16b: aligns Japanese, Korean, and Chinese pipe positions from line start', () => {
+      const spacePx = 8.43;
+      const cjkPx = 14.0;
+      const measurePx = (text: string) => {
+        let w = 0;
+        for (const ch of text) {
+          w += displayWidth(ch) === 2 ? cjkPx : spacePx;
+        }
+        return w;
+      };
+
+      const block = [
+        '| 言語 | サンプル | メモ |',
+        '| --- | :---: | ---: |',
+        '| 日本語 | 日本語のテストです | 100 |',
+        '| 한국어 | 한국어 테스트입니다 | 200 |',
+        '| 中文 | 中文排版测试文本 | 300 |',
+        '| English | Hello World | 400 |',
+      ];
+      const formatted = serializeTable(parseTableBlock(block), measurePx);
+      const lines = formatted.split('\n');
+
+      // Measuring from line start prevents rounding residuals from accumulating
+      // across columns, so every pipe column stays within one space width.
+      const pipeXPositions = lines.map((line) => {
+        const xs: number[] = [];
+        for (let i = 0; i < line.length; i++) {
+          if (line[i] === '|') xs.push(measurePx(line.slice(0, i)));
+        }
+        return xs;
+      });
+
+      const pipeCount = pipeXPositions[0].length;
+      for (let p = 0; p < pipeCount; p++) {
+        const xs = pipeXPositions.map((row) => row[p]);
+        const spread = Math.max(...xs) - Math.min(...xs);
+        expect(spread).toBeLessThanOrEqual(spacePx);
+      }
+
+      // Idempotent under the same measurer.
+      expect(serializeTable(parseTableBlock(lines), measurePx)).toBe(formatted);
+    });
+
+    // T-TF-16c: Hindi (Devanagari) with proportional shaped glyph widths
+    it('T-TF-16c: aligns Hindi (Devanagari) pipe positions using shaped pixel widths', () => {
+      const spacePx = 8.43;
+      const shapedWidths: Record<string, number> = {
+        'भाषा': 29.5,
+        'विवरण': 38.2,
+        'टिप्पणी': 45.1,
+        'हिन्दी': 31.0,
+        'यह एक परीक्षण है': 94.6,
+        'सही': 23.4,
+        'नमस्ते': 37.8,
+        'धन्यवाद': 52.3,
+      };
+      // Measure full line prefixes by substituting known shaped Hindi phrases
+      // and counting remaining ASCII characters at `spacePx`.
+      const phrases = Object.keys(shapedWidths).sort((a, b) => b.length - a.length);
+      const measureHindi = (text: string) => {
+        let rest = text;
+        let w = 0;
+        for (const phrase of phrases) {
+          while (rest.includes(phrase)) {
+            w += shapedWidths[phrase];
+            rest = rest.replace(phrase, '');
+          }
+        }
+        return w + rest.length * spacePx;
+      };
+
+      const block = [
+        '| भाषा | विवरण | टिप्पणी |',
+        '| :--- | :---: | ---: |',
+        '| हिन्दी | यह एक परीक्षण है | सही |',
+        '| नमस्ते | Test | धन्यवाद |',
+        '| English | Test | OK |',
+      ];
+      const formatted = serializeTable(parseTableBlock(block), measureHindi);
+      const lines = formatted.split('\n');
+
+      const pipeXPositions = lines.map((line) => {
+        const xs: number[] = [];
+        for (let i = 0; i < line.length; i++) {
+          if (line[i] === '|') xs.push(measureHindi(line.slice(0, i)));
+        }
+        return xs;
+      });
+
+      const pipeCount = pipeXPositions[0].length;
+      for (let p = 0; p < pipeCount; p++) {
+        const xs = pipeXPositions.map((row) => row[p]);
+        const spread = Math.max(...xs) - Math.min(...xs);
+        expect(spread).toBeLessThanOrEqual(spacePx);
+      }
+
+      expect(serializeTable(parseTableBlock(lines), measureHindi)).toBe(formatted);
+    });
+
+    // T-TF-16e: worst-case multi-column table where independent column padding
+    // would accumulate >1 space of drift at the trailing pipe.
+    it('T-TF-16e: prevents cumulative pipe drift across many columns', () => {
+      const spacePx = 8.43;
+      const cjkPx = 14.0;
+      const measurePx = (text: string) => {
+        let w = 0;
+        for (const ch of text) {
+          w += displayWidth(ch) === 2 ? cjkPx : spacePx;
+        }
+        return w;
+      };
+
+      // Each 2-char CJK cell is 28px vs 4-char ASCII 33.72px (+2.71px residual
+      // if padded independently, which would drift +13.55px over 5 columns).
+      const block = [
+        '| 名前 | 住所 | 備考 | 担当 | 状態 |',
+        '| --- | --- | --- | --- | --- |',
+        '| Name | Addr | Note | User | Stat |',
+        '| 太郎 | 東京 | 特記 | 佐藤 | 完了 |',
+      ];
+      const formatted = serializeTable(parseTableBlock(block), measurePx);
+      const lines = formatted.split('\n');
+
+      const pipeXPositions = lines.map((line) => {
+        const xs: number[] = [];
+        for (let i = 0; i < line.length; i++) {
+          if (line[i] === '|') xs.push(measurePx(line.slice(0, i)));
+        }
+        return xs;
+      });
+
+      for (let p = 0; p < pipeXPositions[0].length; p++) {
+        const xs = pipeXPositions.map((row) => row[p]);
+        const spread = Math.max(...xs) - Math.min(...xs);
+        expect(spread).toBeLessThanOrEqual(spacePx);
+      }
+    });
+
+    // T-TF-16d: falls back safely to displayWidth if measurer returns invalid values
+    it('T-TF-16d: falls back to displayWidth when measurer returns non-positive/NaN', () => {
+      const block = ['| Name | Age |', '| --- | --- |', '| Alice | 30 |'];
+      const expected = serializeTable(parseTableBlock(block));
+      expect(serializeTable(parseTableBlock(block), () => 0)).toBe(expected);
+      expect(serializeTable(parseTableBlock(block), () => Number.NaN)).toBe(expected);
     });
   });
 
