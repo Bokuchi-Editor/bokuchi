@@ -427,16 +427,19 @@ ${tableCSS}
  * plain @page margin is enough — the white margin band blends with the white
  * page, with no visible boundary to fill.
  */
+export const PDF_PAGE_MARGIN_MM = 20;
+
 const PRINT_CSS = `
+        /* The measurement iframe uses the same body box as the printed page. */
+        body { max-width: none; margin: 0; padding: 0; }
         @media print {
             /* Page size comes from the native print settings; WebKit takes the
                margin from the CSS @page box (native margin is kept at 0). */
-            @page { margin: 20mm; }
+            @page { margin: ${PDF_PAGE_MARGIN_MM}mm; }
             html, body {
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
             }
-            body { max-width: none; margin: 0; padding: 0; }
             pre, blockquote, table, figure, img,
             .markdown-alert, .mermaid-diagram, .plantuml-diagram, .katex-display {
                 break-inside: avoid;
